@@ -90,3 +90,40 @@ def test_idempotent_when_marker_present():
 def test_no_qualifying_items_emits_no_marker():
     res = apply_price_overrides(BASE, [CUR("Scroll Fragment", 0.2)], 1.0)
     assert res.text == BASE and res.added == []
+
+
+from poe2bot.lootfilter.assets import load_donor_text
+from poe2bot.lootfilter.transplant import OVERRIDE_MARKER
+from poe2bot.lootfilter.unhide import compose_filter
+
+
+def test_compose_with_donor_layers_sounds_then_price_on_top():
+    text, sounds, prices = compose_filter(BASE, load_donor_text(),
+                                          [CUR("Chance Shard", 2.0)], 1.0)
+    assert sounds is not None and prices.added
+    assert text.index(PRICE_MARKER_PREFIX) < text.index(OVERRIDE_MARKER)
+    # hidden-detection ran against BASE: Chance Shard is hidden there -> added
+    assert [i.basetype for i in prices.added] == ["Chance Shard"]
+
+
+def test_compose_without_donor_is_price_only():
+    text, sounds, prices = compose_filter(BASE, None, [CUR("Chance Shard", 2.0)], 1.0)
+    assert sounds is None
+    assert OVERRIDE_MARKER not in text and PRICE_MARKER_PREFIX in text
+
+
+def test_compose_additive_strip_restores_base():
+    text, _, _ = compose_filter(BASE, None, [CUR("Chance Shard", 2.0)], 1.0)
+    start = text.index(PRICE_MARKER_PREFIX)
+    end = text.index("Show # $type->currency")
+    assert text[:start] + text[end:] == BASE
+
+
+def test_compose_against_real_fubgun_snippet():
+    snippet = open("tests/fixtures/fubgun_snippet.filter", encoding="utf-8").read()
+    items = [CUR("Chance Shard", 2.0),                 # in the snippet's Hide d block
+             CUR("Mirror of Kalandra", 900000.0)]      # shown in the s-tier block
+    text, sounds, prices = compose_filter(snippet, load_donor_text(), items, 1.0)
+    assert [i.basetype for i in prices.added] == ["Chance Shard"]
+    assert prices.skipped_shown == 1
+    assert text.index(PRICE_MARKER_PREFIX) < text.index(OVERRIDE_MARKER)

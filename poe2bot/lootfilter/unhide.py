@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from .pricing import PricedItem
-from .transplant import OVERRIDE_MARKER, _is_unconditional, _references, split_blocks
+from .transplant import OVERRIDE_MARKER, TransplantResult, _is_unconditional, _references, split_blocks, transplant
 
 PRICE_MARKER_PREFIX = "#=== Price overrides"
 _RARITY_LINE = re.compile(r"^\s*Rarity\b(.*)$", re.M)
@@ -112,3 +112,15 @@ def apply_price_overrides(text: str, items: list[PricedItem], min_chaos: float,
         pos = len("".join(pieces[:first]))
     return UnhideResult(text=text[:pos] + section + text[pos:],
                         added=added, skipped_shown=skipped)
+
+
+def compose_filter(base: str, donor: str | None, items: list[PricedItem],
+                   min_chaos: float) -> tuple[str, TransplantResult | None, UnhideResult]:
+    """Layer the output filter: (optional) Goat sounds, then price overrides on top.
+
+    Hidden-detection always runs against `base` so the report means "hidden in the
+    original filter", regardless of what the sound transplant prepended."""
+    sounds = transplant(base, donor) if donor is not None else None
+    working = sounds.text if sounds is not None else base
+    prices = apply_price_overrides(working, items, min_chaos, analyze=base)
+    return prices.text, sounds, prices
