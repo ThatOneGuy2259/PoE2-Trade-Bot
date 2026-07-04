@@ -1,6 +1,8 @@
 from __future__ import annotations
 import asyncio
+import io
 import logging
+import re
 import time
 import discord
 from discord import app_commands
@@ -11,6 +13,10 @@ from .models import LiquidityTier
 from .signals import wfs_phase1, to_currencies
 from .categories import CATEGORIES   # registry lives in a neutral module; re-exported here
 from .display import BREAKPOINT_SETTING, resolve_breakpoint, resolve_mode, exalt_per_chaos
+from .lootfilter.assets import load_donor_text
+from .lootfilter.client import DEFAULT_FILTER_ID, FilterFetchError
+from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_bytes
+from .lootfilter.transplant import transplant
 
 log = logging.getLogger(__name__)
 
@@ -234,8 +240,30 @@ async def status_text(store: Store) -> str:
             f"Alert channel: {alert_disp}\nHealth channel: {health_disp}\n{display_line}")
 
 
+_FILTER_ID_RE = re.compile(r"[A-Za-z0-9]{1,32}")
+
+
+def _valid_filter_id(filter_id: str) -> bool:
+    """pathofexile2.com filter ids are short alphanumeric slugs. Reject anything
+    else so the f-string URL can't be abused for path/query injection."""
+    return re.fullmatch(_FILTER_ID_RE, filter_id) is not None
+
+
+def to_goatfilter_embed(pf, result) -> discord.Embed:
+    total = len(result.applied) + len(result.unmatched)
+    desc = (f"Source: **{pf.owner}** · v{pf.version} · updated {pf.last_updated}\n"
+            f"Sounds applied: **{len(result.applied)}/{total}**")
+    if not result.applied:
+        desc += "\n⚠️ No sounds matched — is this a NeverSink-based filter?"
+    e = discord.Embed(title=f"{pf.name} + Goat sounds", description=desc)
+    if result.unmatched:
+        e.add_field(name="Not applied (no matching block)",
+                    value="\n".join(result.unmatched)[:1024], inline=False)
+    return e
+
+
 def build_bot(store: Store, league_service: LeagueService, item_service: ItemService,
-              settings, poll_now=None) -> commands.Bot:
+              settings, poll_now=None, filter_client=None) -> commands.Bot:
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -377,5 +405,39 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     @bot.tree.command(name="topmovers", description="Show top movers from recent alerts")
     async def topmovers_cmd(interaction: discord.Interaction, n: int = 5):
         await interaction.response.send_message(await topmovers_text(store, n))
+
+    @bot.tree.command(name="goatfilter",
+                      description="Fetch a public PoE2 filter and add the Goat alert sounds")
+    @app_commands.describe(filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
+    async def goatfilter_cmd(interaction: discord.Interaction,
+                             filter_id: str = DEFAULT_FILTER_ID):
+        if filter_client is None:
+            await interaction.response.send_message(
+                "⚠️ Filter fetching isn't wired in this process.", ephemeral=True)
+            return
+        if not _valid_filter_id(filter_id):
+            await interaction.response.send_message(
+                "⚠️ That doesn't look like a pathofexile2.com filter id.", ephemeral=True)
+            return
+        await interaction.response.defer()   # fetch takes seconds; 3s ack limit
+        try:
+            pf = await filter_client.get_filter(filter_id)
+            result = transplant(pf.text, load_donor_text())
+        except FilterFetchError as e:
+            # Note: ephemeral is ignored by Discord on followups after a public
+            # defer (see spec's Error-handling section) — this renders in-channel.
+            await interaction.followup.send(f"⚠️ {e}")
+            return
+        except OSError as e:   # donor assets missing/unreadable — misconfig, not a crash
+            log.warning("/goatfilter donor assets unavailable: %s", e)
+            await interaction.followup.send(
+                "⚠️ Donor sound assets are missing on the bot host.")
+            return
+        files = [
+            discord.File(io.BytesIO(result.text.encode("utf-8")),
+                         filename=output_filename(pf.name)),
+            discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME),
+        ]
+        await interaction.followup.send(embed=to_goatfilter_embed(pf, result), files=files)
 
     return bot

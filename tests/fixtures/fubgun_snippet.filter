@@ -1,0 +1,29 @@
+Show # $type->currency $tier->s !apex_stier
+Class == "Incubators" "Stackable Currency"
+BaseType == "Albino Rhoa Feather" "Altered Collarbone" "Ancient Collarbone" "Ancient Jawbone" "Ancient Rib" "Architect's Orb" "Core Destabiliser" "Crystallised Corruption" "Divine Orb" "Fracturing Orb" "Hinekora's Lock" "Mirror of Kalandra" "Orb of Extraction" "Perfect Chaos Orb" "Perfect Exalted Orb" "Preserved Cranium" "Vaal Armourer's Infuser" "Vaal Catalysing Infuser" "Vaal Cultivation Orb"
+SetFontSize 45
+SetTextColor 255 0 0 255
+SetBorderColor 255 0 0 255
+SetBackgroundColor 255 255 255 255
+PlayAlertSound 6 300
+PlayEffect Red
+MinimapIcon 0 Red Star
+
+Show # %H8 $type->currency $tier->a !currency_a
+Class == "Incubators" "Stackable Currency"
+BaseType == "Kamasa's Orb of Sacrifice" "Kopec's Orb of Sacrifice" "Perfect Jeweller's Orb" "Perfect Regal Orb" "Vaal Blacksmith's Infuser" "Yaomac's Orb of Sacrifice" "Yugul's Orb of Sacrifice" "Orb of Annulment" "Greater Chaos Orb" "Ancient Infuser"
+SetFontSize 45
+SetTextColor 255 255 255 255
+SetBorderColor 255 255 255 255
+SetBackgroundColor 245 105 90 255
+PlayAlertSound 1 300
+PlayEffect Red
+MinimapIcon 0 Red Circle
+
+Hide # %H5 $type->currency $tier->d !currency_d
+Class == "Incubators" "Stackable Currency"
+BaseType == "Armourer's Scrap" "Artificer's Orb" "Blacksmith's Whetstone" "Chance Shard" "Glassblower's Bauble" "Greater Orb of Augmentation" "Preserved Jawbone" "Regal Orb" "Arcanist's Etcher" "Gnawed Collarbone" "Gnawed Jawbone" "Greater Regal Orb" "Greater Jeweller's Orb" "Gemcutter's Prism" "Greater Orb of Transmutation"
+SetFontSize 40
+SetTextColor 0 0 0 255
+SetBorderColor 0 0 0 255
+SetBackgroundColor 240 180 100 255

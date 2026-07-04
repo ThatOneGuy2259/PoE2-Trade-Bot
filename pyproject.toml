@@ -22,3 +22,6 @@ testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 include = ["poe2bot*"]
+
+[tool.setuptools.package-data]
+poe2bot = ["assets/goatfilter/*"]
