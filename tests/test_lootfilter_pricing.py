@@ -1,0 +1,74 @@
+import pytest
+from poe2bot.lootfilter.pricing import PricedItem, PriceFetchError, fetch_priced_items
+
+# League meta: DivinePrice = exalt/div, ChaosDivinePrice = chaos/div
+# -> chaos_per_exalt = 25 / 1000 = 0.025
+META = {"Value": "TestLeague", "DivinePrice": 1000.0, "ChaosDivinePrice": 25.0}
+
+CURRENCY_PAGE = {"Items": [
+    {"ApiId": "divine", "Text": "Divine Orb", "CurrentPrice": 1000.0},
+    {"ApiId": "aug", "Text": "Orb of Augmentation", "CurrentPrice": 0.4},
+    {"ApiId": "noname", "CurrentPrice": 50.0},                      # no Text -> skipped
+    {"ApiId": "weird", "Text": 'Bad "Quote" Orb', "CurrentPrice": 900.0},  # quote -> skipped
+]}
+UNIQUES_PAGE = {"Items": [
+    {"UniqueItemId": 22, "Name": "Headhunter", "Type": "Heavy Belt", "CurrentPrice": 7000.0},
+    {"UniqueItemId": 30, "Name": "Junk Belt", "Type": "Heavy Belt", "CurrentPrice": 4.0},
+    {"UniqueItemId": 31, "Name": "NoType", "CurrentPrice": 5000.0},  # no Type -> skipped
+]}
+
+
+class FakeStore:
+    def __init__(self, league=None): self._l = league
+    async def get_active_league(self): return self._l
+
+
+class FakeScout:
+    def __init__(self, fail_categories=()):
+        self.fail = set(fail_categories)
+        self.calls = []
+    async def get_current_league(self): return "TestLeague"
+    async def get_league_meta(self, league): return META if league == "TestLeague" else None
+    async def get_currency_overview(self, league, category="currency"):
+        self.calls.append(category)
+        if category in self.fail: raise RuntimeError("boom")
+        return CURRENCY_PAGE
+    async def get_uniques_overview(self, league, category):
+        self.calls.append(category)
+        if category in self.fail: raise RuntimeError("boom")
+        return UNIQUES_PAGE
+
+
+async def test_fetch_converts_to_chaos_and_maps_fields():
+    league, items, failed = await fetch_priced_items(FakeScout(), FakeStore())
+    assert league == "TestLeague" and failed == 0
+    by_base = {i.basetype: i for i in items}
+    divine = by_base["Divine Orb"]
+    assert divine.chaos == pytest.approx(25.0) and divine.family == "currency" and divine.via is None
+    hh = by_base["Heavy Belt"]
+    assert hh.family == "uniques" and hh.via == "Headhunter"
+    assert hh.chaos == pytest.approx(7000.0 * 0.025)          # max unique per base wins
+    assert "Bad \"Quote\" Orb" not in by_base                  # quoted name skipped
+    assert all("noname" != i.basetype for i in items)          # missing Text skipped
+
+
+async def test_fetch_uses_active_league_and_counts_failures():
+    scout = FakeScout(fail_categories={"essences", "runes"})
+    league, items, failed = await fetch_priced_items(scout, FakeStore("TestLeague"))
+    assert failed == 2 and items                               # partial failure tolerated
+
+
+async def test_fetch_raises_when_all_categories_fail():
+    from poe2bot.categories import CATEGORIES
+    scout = FakeScout(fail_categories={c[0] for c in CATEGORIES})
+    with pytest.raises(PriceFetchError):
+        await fetch_priced_items(scout, FakeStore())
+
+
+async def test_fetch_raises_when_meta_missing():
+    scout = FakeScout()
+    scout.get_league_meta = lambda league: _none()
+    with pytest.raises(PriceFetchError):
+        await fetch_priced_items(scout, FakeStore())
+
+async def _none(): return None
