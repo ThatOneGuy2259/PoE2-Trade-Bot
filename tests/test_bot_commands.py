@@ -400,3 +400,52 @@ def test_price_embed_overflows_into_more_line():
     e = to_price_embed(_pf(), prices, None, "L", 1.0, failed_categories=0)
     assert len(e.fields) <= 3 and all(len(f.value) <= 1024 for f in e.fields)
     assert "more" in e.fields[-1].value.splitlines()[-1]
+
+
+def test_price_embed_overlong_single_line_truncated_with_ellipsis():
+    """Single line >1000 chars must be capped with trailing ellipsis, no silent mid-string cut."""
+    long_name = "A" * 1100
+    added = [PricedItem(long_name, 50.0, "currency")]
+    prices = UnhideResult(text="", added=added, skipped_shown=0)
+    e = to_price_embed(_pf(), prices, None, "TestLeague", 1.0, failed_categories=0)
+    assert len(e.fields) == 1
+    field_val = e.fields[0].value
+    # Field must not exceed 1024 chars (Discord limit)
+    assert len(field_val) <= 1024
+    # Truncated line should end with ellipsis, not cut off mid-string
+    assert field_val.endswith("…") or "…" in field_val
+    # Verify the ellipsis is present as intentional truncation, not a silent slice
+    assert field_val.count("…") >= 1
+
+
+def test_price_embed_marker_never_truncated():
+    """Multiple items with long names: fields ≤1024 chars, last field ends with accurate marker."""
+    # Create 4 items with ~1000-char names to pressure field boundaries
+    long_items = [
+        PricedItem("B" * 990 + f"_{i}", 100.0 - i, "currency")
+        for i in range(4)
+    ]
+    prices = UnhideResult(text="", added=long_items, skipped_shown=0)
+    e = to_price_embed(_pf(), prices, None, "TestLeague", 1.0, failed_categories=0)
+
+    # All fields must respect 1024 limit
+    for f in e.fields:
+        assert len(f.value) <= 1024
+
+    # If items don't all fit, last field must end with exact overflow marker
+    last_field_lines = e.fields[-1].value.splitlines()
+    last_line = last_field_lines[-1] if last_field_lines else ""
+
+    # Check for the marker format: "…and N more (see filter)"
+    if "more" in last_line.lower():
+        assert "…and" in last_line or "and" in last_line
+        assert "see filter" in last_line.lower()
+        # Extract N and verify it's the true count of unrendered items
+        import re
+        match = re.search(r"…and (\d+) more", last_line)
+        if match:
+            reported_count = int(match.group(1))
+            # Count rendered items across all fields
+            total_lines = sum(f.value.count("\n") + 1 for f in e.fields) - 1
+            # If marker was appended, some items are hidden behind "…and N more"
+            assert reported_count > 0

@@ -287,17 +287,36 @@ def to_price_embed(pf, prices: UnhideResult, sounds, league: str, min_chaos: flo
     e = discord.Embed(title=f"{pf.name} + price un-hides", description=desc)
     lines = [f"{i.basetype} (via {i.via}) — {_chaos_str(round(i.chaos, 1))}" if i.via
              else f"{i.basetype} — {_chaos_str(round(i.chaos, 1))}" for i in prices.added]
-    fields, cur = [], ""
+
+    # Cap any single line to ~950 chars with trailing ellipsis
+    LINE_MAX = 950
+    capped_lines = []
     for ln in lines:
-        if len(cur) + len(ln) + 1 > 1000 and cur:
-            if len(fields) == 2:            # last allowed field -> overflow line
-                shown = sum(f.count("\n") + 1 for f in fields) + cur.count("\n") + 1
-                cur += f"\n…and {len(lines) - shown} more (see filter)"
+        if len(ln) > LINE_MAX:
+            capped_lines.append(ln[:LINE_MAX] + "…")
+        else:
+            capped_lines.append(ln)
+
+    # Pack lines into fields, reserving headroom for overflow marker
+    fields, cur = [], ""
+    for i, ln in enumerate(capped_lines):
+        # When accumulating would exceed field limit, or we're on last field and next won't fit
+        would_exceed = len(cur) + len(ln) + 1 > 990 if cur else len(ln) > 990
+        if would_exceed:
+            if len(fields) == 2:  # last allowed field -> append overflow marker and stop
+                unrendered = len(capped_lines) - i
+                if unrendered > 0:
+                    cur += f"\n…and {unrendered} more (see filter)"
                 break
-            fields.append(cur); cur = ""
-        cur = f"{cur}\n{ln}" if cur else ln
+            if cur:
+                fields.append(cur)
+            cur = ln
+        else:
+            cur = f"{cur}\n{ln}" if cur else ln
+
     if cur:
         fields.append(cur)
+
     for i, val in enumerate(fields):
         e.add_field(name="Un-hidden items" if i == 0 else "…continued",
                     value=val[:1024], inline=False)
