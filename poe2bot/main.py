@@ -64,7 +64,7 @@ async def amain(env: Mapping[str, str]) -> None:
             return await poll_once(store, client, cfg, int(time.time()), breaker, notify)
 
     bot = build_bot(store, league_service, item_service, settings, run_poll,
-                    filter_client=filter_client)
+                    filter_client=filter_client, scout_client=client)
     notify = build_notifier(bot, store, settings)
 
     scheduler = AsyncIOScheduler()
