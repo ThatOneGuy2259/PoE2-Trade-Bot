@@ -8,6 +8,8 @@ Polls poe2scout, alerts on price jumps/crashes/demand collapse.
 2. `pip install -e ".[dev]" && python -m poe2bot.main`
 3. In Discord: `/setchannel` (in the room you want alerts), `/setleague` (autocompletes live),
    then `/pollnow` to fetch right away (or wait for the timer). Alerts begin once a baseline accrues.
+   `/goatfilter` fetches fubgun's uber-strict filter (or any public filter id), adds the Goat alert
+   sounds, and posts the `.filter` + mp3 zip.
 
 ## Try it without a Discord token
 

@@ -306,3 +306,32 @@ async def test_status_text_shows_breakpoint_and_mode(tmp_path):
     assert "chaos-mode" in txt
     assert "20" in txt                                  # default breakpoint shown
     await s.close()
+
+
+# --- /goatfilter embed --------------------------------------------------------
+
+from poe2bot.bot import to_goatfilter_embed
+from poe2bot.lootfilter.client import PublicFilter
+from poe2bot.lootfilter.transplant import TransplantResult
+
+
+def test_goatfilter_embed_reports_counts_and_unmatched():
+    pf = PublicFilter(id="YP1pMltR", name="Uber-Strict Filter", owner="fubgun#1755",
+                      version="0.10.3.2026.183.9",
+                      last_updated="2026-07-02T14:50:29+0000", text="Show\n")
+    res = TransplantResult(text="Show\n", applied=["currency/divine"],
+                           unmatched=["gold/stack3", "gold/stack2"])
+    e = to_goatfilter_embed(pf, res)
+    assert "Uber-Strict Filter" in e.title
+    assert "fubgun#1755" in e.description and "0.10.3" in e.description
+    assert "1/3" in e.description                      # applied / total donor rules
+    assert any("gold/stack3" in (f.value or "") for f in e.fields)
+
+
+def test_goatfilter_embed_flags_zero_matches():
+    pf = PublicFilter(id="x", name="Some Filter", owner="?", version="?",
+                      last_updated="?", text="")
+    res = TransplantResult(text="", applied=[], unmatched=["a", "b"])
+    e = to_goatfilter_embed(pf, res)
+    assert "0/2" in e.description
+    assert "no sounds matched" in e.description.lower()
