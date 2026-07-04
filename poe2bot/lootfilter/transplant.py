@@ -68,3 +68,39 @@ def donor_override_blocks(text: str) -> list[OverrideBlock]:
         out.append(OverrideBlock(label=", ".join(sorted(base)),
                                  text=block.rstrip("\n"), basetypes=base))
     return out
+
+
+@dataclass
+class TransplantResult:
+    text: str
+    applied: list[str]     # donor rule labels applied at least once (sorted)
+    unmatched: list[str]   # donor rule labels that applied nowhere (sorted)
+
+
+def _insert_sound(block: str, sound_line: str) -> str:
+    """Drop PlayAlertSound* lines, add the custom sound after the last rule line
+    (before trailing comments/blank lines so it stays visually inside the block)."""
+    lines = [ln for ln in block.split("\n") if not ln.lstrip().startswith("PlayAlertSound")]
+    last_rule = max(i for i, ln in enumerate(lines)
+                    if ln.strip() and not ln.lstrip().startswith("#"))
+    lines.insert(last_rule + 1, "\t" + sound_line)
+    return "\n".join(lines)
+
+
+def apply_sounds(target: str, rules: dict[tuple[str, str], SoundRule]) -> TransplantResult:
+    applied: set[str] = set()
+    out: list[str] = []
+    for block in split_blocks(target):
+        rule = rules.get(_tags_of(block)) if block.startswith("Show") else None
+        if rule is None:
+            out.append(block)
+            continue
+        if "CustomAlertSound" in block:          # already transplanted -> idempotent
+            applied.add(rule.label)
+            out.append(block)
+            continue
+        out.append(_insert_sound(block, rule.sound_line))
+        applied.add(rule.label)
+    all_labels = {r.label for r in rules.values()}
+    return TransplantResult(text="".join(out), applied=sorted(applied),
+                            unmatched=sorted(all_labels - applied))
