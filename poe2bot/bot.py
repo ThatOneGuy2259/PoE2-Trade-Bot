@@ -16,7 +16,9 @@ from .display import BREAKPOINT_SETTING, resolve_breakpoint, resolve_mode, exalt
 from .lootfilter.assets import load_donor_text
 from .lootfilter.client import DEFAULT_FILTER_ID, FilterFetchError
 from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_bytes
+from .lootfilter.pricing import PriceFetchError, fetch_priced_items
 from .lootfilter.transplant import transplant
+from .lootfilter.unhide import UnhideResult, compose_filter
 
 log = logging.getLogger(__name__)
 
@@ -262,8 +264,68 @@ def to_goatfilter_embed(pf, result) -> discord.Embed:
     return e
 
 
+def _valid_min_chaos(v: float) -> bool:
+    return 0.01 <= v <= 100000
+
+
+def _chaos_str(c: float) -> str:
+    return f"{c:g}c"
+
+
+def to_price_embed(pf, prices: UnhideResult, sounds, league: str, min_chaos: float,
+                   failed_categories: int) -> discord.Embed:
+    desc = (f"Source: **{pf.owner}** · v{pf.version} · league **{league}** · "
+            f"threshold **{_chaos_str(min_chaos)}**")
+    if sounds is not None:
+        total = len(sounds.applied) + len(sounds.unmatched)
+        desc += f"\nGoat sounds applied: **{len(sounds.applied)}/{total}**"
+    if not prices.added:
+        desc += (f"\nNothing hidden was worth ≥ {_chaos_str(min_chaos)} — "
+                 f"filter unchanged apart from sounds.")
+    if failed_categories:
+        desc += f"\n⚠️ prices unavailable for {failed_categories} categories"
+    e = discord.Embed(title=f"{pf.name} + price un-hides", description=desc)
+    lines = [f"{i.basetype} (via {i.via}) — {_chaos_str(round(i.chaos, 1))}" if i.via
+             else f"{i.basetype} — {_chaos_str(round(i.chaos, 1))}" for i in prices.added]
+
+    # Cap any single line to ~950 chars with trailing ellipsis
+    LINE_MAX = 950
+    capped_lines = []
+    for ln in lines:
+        if len(ln) > LINE_MAX:
+            capped_lines.append(ln[:LINE_MAX] + "…")
+        else:
+            capped_lines.append(ln)
+
+    # Pack lines into fields, reserving headroom for overflow marker
+    fields, cur = [], ""
+    for i, ln in enumerate(capped_lines):
+        # When accumulating would exceed field limit, or we're on last field and next won't fit
+        would_exceed = len(cur) + len(ln) + 1 > 990 if cur else len(ln) > 990
+        if would_exceed:
+            if len(fields) == 2:  # last allowed field -> append overflow marker and stop
+                unrendered = len(capped_lines) - i
+                if unrendered > 0:
+                    cur += f"\n…and {unrendered} more (see filter)"
+                break
+            if cur:
+                fields.append(cur)
+            cur = ln
+        else:
+            cur = f"{cur}\n{ln}" if cur else ln
+
+    if cur:
+        fields.append(cur)
+
+    for i, val in enumerate(fields):
+        e.add_field(name="Un-hidden items" if i == 0 else "…continued",
+                    value=val[:1024], inline=False)
+    e.set_footer(text='Tip: enable "apply item filter to Ritual rewards" in the game options.')
+    return e
+
+
 def build_bot(store: Store, league_service: LeagueService, item_service: ItemService,
-              settings, poll_now=None, filter_client=None) -> commands.Bot:
+              settings, poll_now=None, filter_client=None, scout_client=None) -> commands.Bot:
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -406,10 +468,10 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     async def topmovers_cmd(interaction: discord.Interaction, n: int = 5):
         await interaction.response.send_message(await topmovers_text(store, n))
 
-    @bot.tree.command(name="goatfilter",
+    @bot.tree.command(name="filter-fub-meme",
                       description="Fetch a public PoE2 filter and add the Goat alert sounds")
     @app_commands.describe(filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
-    async def goatfilter_cmd(interaction: discord.Interaction,
+    async def filter_fub_meme_cmd(interaction: discord.Interaction,
                              filter_id: str = DEFAULT_FILTER_ID):
         if filter_client is None:
             await interaction.response.send_message(
@@ -429,7 +491,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             await interaction.followup.send(f"⚠️ {e}")
             return
         except OSError as e:   # donor assets missing/unreadable — misconfig, not a crash
-            log.warning("/goatfilter donor assets unavailable: %s", e)
+            log.warning("/filter-fub-meme donor assets unavailable: %s", e)
             await interaction.followup.send(
                 "⚠️ Donor sound assets are missing on the bot host.")
             return
@@ -439,5 +501,75 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME),
         ]
         await interaction.followup.send(embed=to_goatfilter_embed(pf, result), files=files)
+
+    async def _price_filter_core(interaction: discord.Interaction, filter_id: str,
+                                 min_chaos: float, with_sounds: bool):
+        if filter_client is None or scout_client is None:
+            await interaction.response.send_message(
+                "⚠️ Filter/price fetching isn't wired in this process.", ephemeral=True)
+            return
+        if not _valid_filter_id(filter_id):
+            await interaction.response.send_message(
+                "⚠️ That doesn't look like a pathofexile2.com filter id.", ephemeral=True)
+            return
+        if not _valid_min_chaos(min_chaos):
+            await interaction.response.send_message(
+                "⚠️ min_chaos must be between 0.01 and 100000.", ephemeral=True)
+            return
+        await interaction.response.defer()   # public: the files are the deliverable
+        try:
+            pf = await filter_client.get_filter(filter_id)
+        except FilterFetchError as e:
+            await interaction.followup.send(f"⚠️ {e}")
+            return
+        donor = None
+        if with_sounds:
+            try:
+                donor = load_donor_text()
+            except OSError as e:
+                log.warning("price command donor assets unavailable: %s", e)
+                await interaction.followup.send("⚠️ Donor sound assets are missing on the bot host.")
+                return
+        try:
+            league, items, failed = await fetch_priced_items(scout_client, store)
+        except PriceFetchError as e:
+            if not with_sounds:
+                await interaction.followup.send(f"⚠️ {e} — nothing to deliver.")
+                return
+            # meme variant still delivers the sound-only filter, loudly flagged
+            text, sounds, prices = compose_filter(pf.text, donor, [], min_chaos)
+            embed = to_price_embed(pf, prices, sounds, "?", min_chaos, failed_categories=0)
+            embed.description = f"⚠️ {e} — price un-hides skipped.\n" + (embed.description or "")
+            await interaction.followup.send(embed=embed, files=[
+                discord.File(io.BytesIO(text.encode("utf-8")),
+                             filename=output_filename(pf.name, "PriceMeme")),
+                discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME)])
+            return
+        text, sounds, prices = compose_filter(pf.text, donor, items, min_chaos)
+        suffix = "PriceMeme" if with_sounds else "Price"
+        files = [discord.File(io.BytesIO(text.encode("utf-8")),
+                              filename=output_filename(pf.name, suffix))]
+        if with_sounds:
+            files.append(discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME))
+        await interaction.followup.send(
+            embed=to_price_embed(pf, prices, sounds, league, min_chaos, failed), files=files)
+
+    @bot.tree.command(name="filter-price-meme",
+                      description="Fubgun filter + Goat sounds + un-hide items worth ≥ min_chaos")
+    @app_commands.describe(min_chaos="Un-hide items worth at least this many chaos (default 1)",
+                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
+    async def filter_price_meme_cmd(interaction: discord.Interaction,
+                                    min_chaos: float = 1.0,
+                                    filter_id: str = DEFAULT_FILTER_ID):
+        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=True)
+
+    @bot.tree.command(name="filter-price",
+                      description="Fubgun filter + un-hide items worth ≥ min_chaos (no meme sounds)")
+    @app_commands.describe(min_chaos="Un-hide items worth at least this many chaos (default 1)",
+                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
+    async def filter_price_cmd(interaction: discord.Interaction,
+                               min_chaos: float = 1.0,
+                               filter_id: str = DEFAULT_FILTER_ID):
+        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=False)
 
     return bot

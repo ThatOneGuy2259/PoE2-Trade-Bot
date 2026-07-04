@@ -16,3 +16,8 @@ def test_sounds_zip_contains_all_mp3s_and_caches():
         assert all(z.getinfo(n).file_size > 0 for n in names)
     assert sounds_zip_bytes() is data       # cached
     assert SOUNDS_ZIP_NAME.endswith(".zip")
+
+
+def test_output_filename_custom_suffix():
+    assert output_filename("Uber-Strict Filter", "Price") == "Uber-Strict-Filter_Price.filter"
+    assert output_filename("Uber-Strict Filter") == "Uber-Strict-Filter_GoatSounds.filter"
