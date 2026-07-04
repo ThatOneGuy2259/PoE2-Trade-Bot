@@ -92,6 +92,16 @@ def test_no_qualifying_items_emits_no_marker():
     assert res.text == BASE and res.added == []
 
 
+def test_poisoned_basetype_never_emits_hide():
+    poisoned = 'Fake Orb\nHide\n\tBaseType == "Divine Orb'
+    items = [CUR("Chance Shard", 2.0), CUR(poisoned, 5.0)]
+    res = apply_price_overrides(BASE, items, 1.0)
+    section = res.text[res.text.index(PRICE_MARKER_PREFIX):
+                       res.text.index("Show # $type->currency")]
+    assert "Hide" not in section
+    assert "Fake Orb" not in section
+
+
 from poe2bot.lootfilter.assets import load_donor_text
 from poe2bot.lootfilter.transplant import OVERRIDE_MARKER
 from poe2bot.lootfilter.unhide import compose_filter

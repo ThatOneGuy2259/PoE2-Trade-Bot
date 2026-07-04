@@ -16,7 +16,7 @@ from .display import BREAKPOINT_SETTING, resolve_breakpoint, resolve_mode, exalt
 from .lootfilter.assets import load_donor_text
 from .lootfilter.client import DEFAULT_FILTER_ID, FilterFetchError
 from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_bytes
-from .lootfilter.pricing import PriceFetchError, PricedItem, fetch_priced_items
+from .lootfilter.pricing import PriceFetchError, fetch_priced_items
 from .lootfilter.transplant import transplant
 from .lootfilter.unhide import UnhideResult, compose_filter
 

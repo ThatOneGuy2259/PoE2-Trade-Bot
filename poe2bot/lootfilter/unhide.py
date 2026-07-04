@@ -25,6 +25,11 @@ _STYLE_LINES = [
 _MAX_BASETYPE_LINE = 1200   # conservative wrap; sibling blocks share the body
 
 
+def _safe_name(n: str) -> bool:
+    """True iff `n` can't break filter syntax: no quote, no newline/control char."""
+    return '"' not in n and n.isprintable()
+
+
 def price_marker(min_chaos: float) -> str:
     return f"#=== Price overrides (>={min_chaos:g}c) ==="
 
@@ -76,6 +81,8 @@ def _blocks_for(names: list[str], unique: bool) -> list[str]:
         lines.extend(_STYLE_LINES)
         out.append("\n".join(lines))
     for n in sorted(names):
+        if not _safe_name(n):
+            continue
         if length + len(n) > _MAX_BASETYPE_LINE:
             flush(); batch, length = [], 0
         batch.append(n); length += len(n) + 3

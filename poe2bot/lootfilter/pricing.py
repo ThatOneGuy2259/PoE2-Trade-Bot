@@ -27,7 +27,8 @@ async def fetch_priced_items(scout, store) -> tuple[str, list[PricedItem], int]:
 
     Currency items key on Text (== in-game BaseType); uniques key on Type (base),
     priced as the max across uniques sharing the base, with the winning unique's
-    Name kept as `via`. Names containing '"' would break filter syntax — skipped.
+    Name kept as `via`. Names containing '"' or non-printable/newline chars would break
+    filter syntax — skipped.
     """
     league = await store.get_active_league() or await scout.get_current_league()
     if not league:
@@ -55,8 +56,8 @@ async def fetch_priced_items(scout, store) -> tuple[str, list[PricedItem], int]:
             via = None if family == "currency" else it.get("Name")
             if price is None or price <= 0 or not base:
                 continue
-            if '"' in base:
-                log.warning("skipping item with quote in name: %r", base)
+            if '"' in base or not base.isprintable():
+                log.warning("skipping item with quote or non-printable char in name: %r", base)
                 continue
             item = PricedItem(basetype=base, chaos=float(price) * chaos_per_exalt,
                               family=family, via=via)

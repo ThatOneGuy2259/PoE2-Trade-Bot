@@ -10,6 +10,8 @@ CURRENCY_PAGE = {"Items": [
     {"ApiId": "aug", "Text": "Orb of Augmentation", "CurrentPrice": 0.4},
     {"ApiId": "noname", "CurrentPrice": 50.0},                      # no Text -> skipped
     {"ApiId": "weird", "Text": 'Bad "Quote" Orb', "CurrentPrice": 900.0},  # quote -> skipped
+    {"ApiId": "poison", "Text": 'Fake Orb\nHide\n\tBaseType == Divine Orb',
+     "CurrentPrice": 800.0},  # newline/control chars, no quote -> skipped
 ]}
 UNIQUES_PAGE = {"Items": [
     {"UniqueItemId": 22, "Name": "Headhunter", "Type": "Heavy Belt", "CurrentPrice": 7000.0},
@@ -50,6 +52,7 @@ async def test_fetch_converts_to_chaos_and_maps_fields():
     assert hh.chaos == pytest.approx(7000.0 * 0.025)          # max unique per base wins
     assert "Bad \"Quote\" Orb" not in by_base                  # quoted name skipped
     assert all("noname" != i.basetype for i in items)          # missing Text skipped
+    assert all("Fake Orb" not in i.basetype for i in items)    # newline-poisoned name skipped
 
 
 async def test_fetch_uses_active_league_and_counts_failures():
