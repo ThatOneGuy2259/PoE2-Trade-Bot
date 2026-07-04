@@ -30,7 +30,7 @@ the result in Discord as downloadable files.
   ~255 KB).
 - Donor filter `GoonerWithSounds.filter` (from `~/Downloads/GoatFilter.zip`) is a
   NeverSink PoE2 filter (0.8.2c, Uber Strict) with 22 `CustomAlertSound` lines and
-  18 mp3 files (~900 KB total).
+  17 mp3 files (~900 KB total).
   - 19 sound lines sit on NeverSink-tagged blocks (`$type->X $tier->Y` in the
     Show-line comment).
   - 3 sit on untagged FilterBlade custom blocks with `BaseType ==` sets: (Vaal Orb /
@@ -58,7 +58,7 @@ the result in Discord as downloadable files.
     `N/22`; list of unapplied donor sounds (tag or BaseType + mp3 name).
   - **Attachment 1:** the modified `.filter` file, named
     `<filter_name-slug>_GoatSounds.filter` (e.g. `Uber-Strict-Filter_GoatSounds.filter`).
-  - **Attachment 2:** `GoatSounds-mp3s.zip` — the 18 mp3s. One-time install to the
+  - **Attachment 2:** `GoatSounds-mp3s.zip` — the 17 mp3s. One-time install to the
     PoE2 filter folder; the `.filter` is the thing that changes per fetch. (~1.2 MB
     total, well under Discord's upload limit.)
 - Errors (fetch failure, unknown id, private filter, malformed JSON) → ephemeral
@@ -77,7 +77,7 @@ poe2bot/lootfilter/
   package.py     # output filename slug + mp3 zip assembly
 assets/goatfilter/
   GoonerWithSounds.filter   # donor, committed to repo
-  *.mp3                     # 18 sound files, committed to repo
+  *.mp3                     # 17 sound files, committed to repo
 ```
 
 - `client.py`: `PoeFilterClient(session, ua)` with `async get_filter(filter_id) ->

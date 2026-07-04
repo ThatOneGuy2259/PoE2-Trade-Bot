@@ -14,7 +14,7 @@
 
 - Never change item visibility. Existing target blocks: only **Show** blocks are modified, and only by adding `CustomAlertSound` / removing `PlayAlertSound`/`PlayAlertSoundPositional` lines. Prepended override blocks must be BaseType-filtered so they can never reference an item the target filter hides.
 - Default filter id: `YP1pMltR` (fubgun Uber-Strict).
-- Donor file: `GoonerWithSounds.filter` (22 `CustomAlertSound` lines: 19 on `$type->`/`$tier->` tagged blocks, 3 on untagged FilterBlade custom override blocks: Vaal/Chance, Perfect Jeweller's Orb, Mirror of Kalandra). 18 mp3 files.
+- Donor file: `GoonerWithSounds.filter` (22 `CustomAlertSound` lines: 19 on `$type->`/`$tier->` tagged blocks, 3 on untagged FilterBlade custom override blocks: Vaal/Chance, Perfect Jeweller's Orb, Mirror of Kalandra). 17 mp3 files.
 - No live-network tests. HTTP clients are tested with the fake-session pattern from `tests/test_poe2scout.py`.
 - Run tests with `python -m pytest <path> -v` from the repo root.
 - Commit after every task (messages below); end commit messages with the Claude co-author trailer used in this repo.
@@ -24,7 +24,7 @@
 ### Task 1: Vendor donor assets + asset loader
 
 **Files:**
-- Create: `poe2bot/assets/goatfilter/` (donor `.filter` + 18 mp3s, from `~/Downloads/GoatFilter.zip`)
+- Create: `poe2bot/assets/goatfilter/` (donor `.filter` + 17 mp3s, from `~/Downloads/GoatFilter.zip`)
 - Create: `poe2bot/lootfilter/__init__.py` (empty)
 - Create: `poe2bot/lootfilter/assets.py`
 - Modify: `pyproject.toml` (package-data)
@@ -49,7 +49,7 @@ def test_donor_text_loads_with_all_sound_lines():
 
 def test_all_donor_mp3s_present():
     paths = mp3_paths()
-    assert len(paths) == 18
+    assert len(paths) == 17
     assert all(p.suffix == ".mp3" and p.is_file() for p in paths)
 ```
 
@@ -63,7 +63,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'poe2bot.lootfilter'`
 ```bash
 mkdir -p poe2bot/assets/goatfilter poe2bot/lootfilter
 unzip -j -o ~/Downloads/GoatFilter.zip "Filter/*" -d poe2bot/assets/goatfilter/
-ls poe2bot/assets/goatfilter | wc -l   # expect 19 (1 .filter + 18 .mp3)
+ls poe2bot/assets/goatfilter | wc -l   # expect 18 (1 .filter + 17 .mp3)
 touch poe2bot/lootfilter/__init__.py
 ```
 
@@ -789,7 +789,7 @@ def test_sounds_zip_contains_all_mp3s_and_caches():
     data = sounds_zip_bytes()
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         names = z.namelist()
-        assert len(names) == 18 and all(n.endswith(".mp3") for n in names)
+        assert len(names) == 17 and all(n.endswith(".mp3") for n in names)
         assert all(z.getinfo(n).file_size > 0 for n in names)
     assert sounds_zip_bytes() is data       # cached
     assert SOUNDS_ZIP_NAME.endswith(".zip")
