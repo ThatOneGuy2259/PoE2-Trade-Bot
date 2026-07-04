@@ -335,3 +335,28 @@ def test_goatfilter_embed_flags_zero_matches():
     e = to_goatfilter_embed(pf, res)
     assert "0/2" in e.description
     assert "no sounds matched" in e.description.lower()
+
+
+# --- Fix 2: filter_id validation guard ----------------------------------------
+
+from poe2bot.bot import _valid_filter_id
+
+
+def test_valid_filter_id_accepts_typical_id():
+    assert _valid_filter_id("YP1pMltR") is True
+
+
+def test_valid_filter_id_rejects_empty():
+    assert _valid_filter_id("") is False
+
+
+def test_valid_filter_id_rejects_path_traversal():
+    assert _valid_filter_id("../../admin") is False
+
+
+def test_valid_filter_id_rejects_query_injection():
+    assert _valid_filter_id("a?b=1") is False
+
+
+def test_valid_filter_id_rejects_over_32_chars():
+    assert _valid_filter_id("a" * 33) is False

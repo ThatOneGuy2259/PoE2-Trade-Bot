@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import re
 import time
 import discord
 from discord import app_commands
@@ -239,6 +240,15 @@ async def status_text(store: Store) -> str:
             f"Alert channel: {alert_disp}\nHealth channel: {health_disp}\n{display_line}")
 
 
+_FILTER_ID_RE = re.compile(r"[A-Za-z0-9]{1,32}")
+
+
+def _valid_filter_id(filter_id: str) -> bool:
+    """pathofexile2.com filter ids are short alphanumeric slugs. Reject anything
+    else so the f-string URL can't be abused for path/query injection."""
+    return re.fullmatch(_FILTER_ID_RE, filter_id) is not None
+
+
 def to_goatfilter_embed(pf, result) -> discord.Embed:
     total = len(result.applied) + len(result.unmatched)
     desc = (f"Source: **{pf.owner}** · v{pf.version} · updated {pf.last_updated}\n"
@@ -405,17 +415,23 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             await interaction.response.send_message(
                 "⚠️ Filter fetching isn't wired in this process.", ephemeral=True)
             return
+        if not _valid_filter_id(filter_id):
+            await interaction.response.send_message(
+                "⚠️ That doesn't look like a pathofexile2.com filter id.", ephemeral=True)
+            return
         await interaction.response.defer()   # fetch takes seconds; 3s ack limit
         try:
             pf = await filter_client.get_filter(filter_id)
             result = transplant(pf.text, load_donor_text())
         except FilterFetchError as e:
-            await interaction.followup.send(f"⚠️ {e}", ephemeral=True)
+            # Note: ephemeral is ignored by Discord on followups after a public
+            # defer (see spec's Error-handling section) — this renders in-channel.
+            await interaction.followup.send(f"⚠️ {e}")
             return
         except OSError as e:   # donor assets missing/unreadable — misconfig, not a crash
             log.warning("/goatfilter donor assets unavailable: %s", e)
             await interaction.followup.send(
-                "⚠️ Donor sound assets are missing on the bot host.", ephemeral=True)
+                "⚠️ Donor sound assets are missing on the bot host.")
             return
         files = [
             discord.File(io.BytesIO(result.text.encode("utf-8")),

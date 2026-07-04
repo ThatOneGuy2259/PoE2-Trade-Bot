@@ -109,17 +109,67 @@ def apply_sounds(target: str, rules: dict[tuple[str, str], SoundRule]) -> Transp
 OVERRIDE_MARKER = "#=== GoatSounds overrides ==="
 _BASETYPE_LINE = re.compile(r"^(\s*BaseType\s*==?\s*).*$", re.M)
 
+# First-token allow-list for an "unconditional" Show block: a Show block is
+# unconditional only if every non-blank, non-comment line starts with one of
+# these tokens. Anything else (StackSize, AreaLevel, ItemLevel, Rarity,
+# Continue, ...) narrows which item instances the block actually shows.
+_UNCONDITIONAL_TOKENS = frozenset({
+    "Show", "Class", "BaseType", "SetFontSize", "SetTextColor", "SetBorderColor",
+    "SetBackgroundColor", "PlayAlertSound", "PlayAlertSoundPositional", "PlayEffect",
+    "MinimapIcon", "CustomAlertSound", "DisableDropSound", "EnableDropSound",
+})
+
+
+def _references(block: str, basetype: str) -> bool:
+    """True if `block` references basetype, exact (BaseType ==) or soft
+    (bare BaseType line, PoE substring match) per PoE filter syntax."""
+    for line in block.split("\n"):
+        stripped = line.lstrip()
+        if not stripped.startswith("BaseType"):
+            continue
+        after = stripped[len("BaseType"):].lstrip()
+        if after.startswith("=="):
+            if basetype in _QUOTED.findall(line):
+                return True
+        else:
+            # soft match: any quoted value on this line that is a substring
+            # of the override's BaseType counts as a reference.
+            if any(val in basetype for val in _QUOTED.findall(line)):
+                return True
+    return False
+
+
+def _is_unconditional(block: str) -> bool:
+    """True if every non-blank, non-comment line's first token is in the
+    unconditional allow-list (rationale: if the first referencing block is
+    an unconditional Show, the target already shows every instance of that
+    BaseType, so an unconditional prepended Show can't change visibility)."""
+    for line in block.split("\n"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        token = stripped.split()[0]
+        if token not in _UNCONDITIONAL_TOKENS:
+            return False
+    return True
+
 
 def _first_verb(target_blocks: list[str], basetype: str) -> str | None:
-    """'Show'/'Hide' of the first target block referencing basetype, else None."""
+    """'Show'/'Hide' of the first target block referencing basetype, else None.
+    Keep only if that first reference is an unconditional Show."""
     for b in target_blocks:
-        if b.startswith(("Show", "Hide")) and basetype in _basetypes_of(b):
-            return "Show" if b.startswith("Show") else "Hide"
+        if not b.startswith(("Show", "Hide")):
+            continue
+        if _references(b, basetype):
+            if b.startswith("Show") and _is_unconditional(b):
+                return "Show"
+            return "Hide"   # conditional Show or any Hide -> treat as non-keep
     return None
 
 
 def _filter_override(ob: OverrideBlock, target_blocks: list[str]) -> str | None:
-    """Override block text with only the BaseTypes the target shows; None if empty."""
+    """Override block text with only the BaseTypes the target unconditionally
+    shows; None if empty."""
     kept = [bt for bt in sorted(ob.basetypes)
             if _first_verb(target_blocks, bt) == "Show"]
     if not kept:

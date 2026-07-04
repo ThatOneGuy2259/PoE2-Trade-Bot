@@ -61,8 +61,10 @@ the result in Discord as downloadable files.
   - **Attachment 2:** `GoatSounds-mp3s.zip` — the 17 mp3s. One-time install to the
     PoE2 filter folder; the `.filter` is the thing that changes per fetch. (~1.2 MB
     total, well under Discord's upload limit.)
-- Errors (fetch failure, unknown id, private filter, malformed JSON) → ephemeral
-  error message naming the cause.
+- Errors caught before the defer (invalid `filter_id` shape) → ephemeral error
+  message naming the cause. Errors after the defer (fetch failure, private filter,
+  malformed JSON, missing donor assets) → public reply in-channel, since Discord
+  ignores `ephemeral` on followups after a non-ephemeral defer.
 
 ## Architecture
 
@@ -121,13 +123,22 @@ assets/goatfilter/
 
 ## Error handling
 
+- `filter_id` shape validation happens BEFORE `interaction.response.defer()`: a
+  `filter_id` that doesn't match `[A-Za-z0-9]{1,32}` (module-level helper
+  `_valid_filter_id` in `bot.py`) gets an immediate **ephemeral** reply
+  ("That doesn't look like a pathofexile2.com filter id.") and the command
+  returns without deferring or fetching. This also closes off path/query
+  injection via the f-string request URL (e.g. `../../x`).
 - Network/HTTP errors, non-JSON body, `filter` field missing → typed exceptions from
   `client.py`; command replies with a short cause ("GGG endpoint returned 404 —
-  filter id wrong or filter no longer public?").
+  filter id wrong or filter no longer public?"). Because the interaction was
+  already deferred non-ephemerally (the files are the deliverable), this reply is
+  **public** in-channel — Discord ignores `ephemeral=True` on a followup after a
+  non-ephemeral defer, so the handler doesn't pass it.
 - Zero sounds matched (e.g. someone passes a non-NeverSink filter id) → still post
   the file, but the embed flags it loudly.
-- Donor assets missing/unreadable at startup → command reports misconfiguration
-  rather than crashing the bot.
+- Donor assets missing/unreadable → command reports misconfiguration (public
+  followup, same reasoning as above) rather than crashing the bot.
 
 ## Testing
 

@@ -1,5 +1,6 @@
 from poe2bot.lootfilter.transplant import (
-    OverrideBlock, SoundRule, donor_override_blocks, donor_sound_map, split_blocks)
+    OverrideBlock, SoundRule, donor_override_blocks, donor_sound_map, split_blocks,
+    _CUSTOM_SOUND)
 
 TAGGED_DONOR = """# header comment
 Show # %D6 $type->gold $tier->stack3 !gold_pilehuge
@@ -215,3 +216,92 @@ def test_real_donor_yields_19_tagged_rules_and_3_overrides():
     labels = [ob.label for ob in donor_override_blocks(donor)]
     assert len(labels) == 3
     assert "Mirror of Kalandra" in labels and "Perfect Jeweller's Orb" in labels
+
+
+# --- Minor A: donor sound-line uniqueness guard --------------------------------
+# The idempotent re-run branch in transplant() keys override blocks on their
+# CustomAlertSound line to decide whether they were already applied; that only
+# works if the real donor's 3 override blocks carry pairwise-distinct lines.
+
+def test_real_donor_override_sound_lines_are_pairwise_distinct():
+    donor = load_donor_text()
+    overrides = donor_override_blocks(donor)
+    assert len(overrides) == 3
+    sound_lines = [_CUSTOM_SOUND.search(ob.text).group(1) for ob in overrides]
+    assert len(set(sound_lines)) == len(sound_lines)
+
+
+# --- Minor B: real fubgun snippet integration test -----------------------------
+# tests/fixtures/fubgun_snippet.filter holds 3 REAL blocks copied verbatim from
+# fubgun's live Uber-Strict Filter (fetched 2026-07-04 via the internal-api
+# endpoint): the currency/s Show block (contains Mirror of Kalandra), the
+# currency/a Show block (contains Perfect Jeweller's Orb), and the Hide .../d
+# block (contains Chance Shard).
+#
+# Both currency/s and currency/a are unconditional Show blocks (only
+# Class/BaseType/cosmetic/PlayAlertSound/PlayEffect/MinimapIcon lines) under
+# Fix 1's rule, so Mirror of Kalandra and Perfect Jeweller's Orb overrides are
+# kept and prepended. Chance Shard's only reference in the snippet is the Hide
+# block, so that whole override (Chance Shard, Orb of Chance, Vaal Orb) is
+# dropped entirely (none of its BaseTypes appear in a Show anywhere in the
+# snippet) -- reported unmatched, and "Chance Shard" must not appear in the
+# override zone.
+import pathlib
+
+_FUBGUN_SNIPPET = (pathlib.Path(__file__).parent / "fixtures" / "fubgun_snippet.filter").read_text()
+
+
+def test_real_fubgun_snippet_applies_tag_and_override_sounds():
+    res = transplant(_FUBGUN_SNIPPET, load_donor_text())
+    assert "currency/s" in res.applied
+    assert "currency/a" in res.applied
+    override_zone = res.text[: res.text.index("Show # $type->currency $tier->s")]
+    assert OVERRIDE_MARKER in override_zone
+    assert '"Mirror of Kalandra"' in override_zone
+    assert '"Perfect Jeweller\'s Orb"' in override_zone
+    assert "Mirror of Kalandra" in res.applied
+    assert "Perfect Jeweller's Orb" in res.applied
+
+
+def test_real_fubgun_snippet_drops_chance_shard_override_conditionally():
+    res = transplant(_FUBGUN_SNIPPET, load_donor_text())
+    override_zone = res.text[: res.text.index("Show # $type->currency $tier->s")]
+    assert "Chance Shard" not in override_zone
+    # Chance Shard/Orb of Chance/Vaal Orb only appear (as a group) in the Hide
+    # block in this snippet -> the whole override is unmatched, not partially kept.
+    assert "Chance Shard, Orb of Chance, Vaal Orb" in res.unmatched
+
+
+# --- Fix 1: tighten override visibility rule (conditional Show / soft-match) ---
+
+def test_transplant_drops_override_when_first_show_is_conditional():
+    # Reviewer's repro: a conditional Show (StackSize >= 5) for "Vaal Orb" precedes
+    # a Hide of the same BaseType. The unconditional prepended override must NOT
+    # un-hide the instances the conditional Show didn't cover, so it's dropped.
+    target = ('Show # cond\n\tStackSize >= 5\n\tBaseType == "Vaal Orb"\n'
+              '\nHide # h\n\tBaseType == "Vaal Orb"\n')
+    donor = ('Show\nBaseType == "Vaal Orb"\nCustomAlertSound "no-d.mp3" 300\n')
+    res = transplant(target, donor)
+    assert OVERRIDE_MARKER not in res.text
+    assert "Vaal Orb" in res.unmatched
+
+
+def test_transplant_keeps_override_when_first_show_is_unconditional():
+    # Existing TARGET2 behavior must be unaffected: its first referencing Show
+    # blocks for Mirror of Kalandra / Vaal Orb / Orb of Chance are unconditional
+    # (BaseType-only), so those overrides stay.
+    res = transplant(TARGET2, DONOR)
+    override_zone = res.text[: res.text.index("Show # %D6")]
+    assert '"Mirror of Kalandra"' in override_zone
+    assert '"Vaal Orb"' in override_zone and '"Orb of Chance"' in override_zone
+
+
+def test_transplant_drops_override_on_soft_match_hide_first():
+    # Target Hide block soft-matches "Chance Shard" via a bare BaseType "Chance"
+    # (no ==) before any Show references it -> override for "Chance Shard" dropped.
+    target = ('Hide # soft\n\tBaseType "Chance"\n'
+              '\nShow # exact\n\tBaseType == "Chance Shard"\n')
+    donor = ('Show\nBaseType == "Chance Shard"\nCustomAlertSound "no-d.mp3" 300\n')
+    res = transplant(target, donor)
+    assert OVERRIDE_MARKER not in res.text
+    assert "Chance Shard" in res.unmatched
