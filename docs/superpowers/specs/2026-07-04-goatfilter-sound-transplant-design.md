@@ -15,8 +15,9 @@ the result in Discord as downloadable files.
 - No pushing filters to a PoE account (needs GGG OAuth; out of scope for now).
 - No FilterBlade integration (profile API only stores save-state deltas, not compiled
   filters; the pathofexile2.com copy IS FilterBlade's compiled sync output).
-- No item-visibility changes of any kind: no retiering, no price-driven rules, no
-  new Show/Hide blocks.
+- No item-visibility changes of any kind: no retiering, no price-driven rules. (The
+  three prepended override blocks — see Matching — are BaseType-filtered so they can
+  never show an item the source filter hides.)
 - No scheduled auto-refresh. Manual command only.
 
 ## Background facts (verified 2026-07-04)
@@ -32,12 +33,17 @@ the result in Discord as downloadable files.
   18 mp3 files (~900 KB total).
   - 19 sound lines sit on NeverSink-tagged blocks (`$type->X $tier->Y` in the
     Show-line comment).
-  - 3 sit on untagged FilterBlade custom blocks, identified by exact `BaseType ==`
-    sets: (Vaal Orb / Orb of Chance / Chance Shard), (Perfect Jeweller's Orb),
-    (Mirror of Kalandra).
-- Prototype match against fubgun v0.10.3: 14/19 tag keys match exactly. The 5 misses
-  are NeverSink tier renames across versions (gold `stack3` → `stack3lvl` etc.) —
-  reported, not guessed (see Matching).
+  - 3 sit on untagged FilterBlade custom blocks with `BaseType ==` sets: (Vaal Orb /
+    Orb of Chance / Chance Shard), (Perfect Jeweller's Orb), (Mirror of Kalandra).
+    In the donor these are *prepended override blocks* — they outrank the generic
+    currency-tier blocks below them, giving those drops their own special sounds.
+- Prototype match against fubgun v0.10.3: 14/19 tag keys match exactly (including
+  the currency s/a/b/c tier blocks). The 5 misses are tiers fubgun's uber-strict
+  hides or NeverSink renamed across versions (gold `stack3` → `stack3lvl`,
+  `currency/d`, `currency/artifactlike`) — reported, not guessed (see Matching).
+- Exact-BaseType-set matching for the 3 custom blocks was prototyped and matches
+  **zero** blocks in fubgun's filter (he groups ~19 currencies per tier block, and
+  hides Chance Shard entirely) — hence the override-prepend mechanism below.
 
 ## Command UX
 
@@ -87,21 +93,31 @@ assets/goatfilter/
 1. **Split into blocks.** A block starts at a line beginning `Show` or `Hide` and
    runs until the next such line. (Donor's `CustomAlertSound` lines are unindented
    but sit inside the block span, so this holds for both files.)
-2. **Donor → sound map.** For each donor block containing `CustomAlertSound`:
-   - If the Show-line comment has `$type->X` and `$tier->Y`: key = `(type, tier)`.
-   - Else: key = frozenset of the block's `BaseType ==` values.
-   - Value = the full `CustomAlertSound "file.mp3" <vol>` line.
-3. **Apply to target.** For each **Show** block in the fetched filter:
-   - Exact `(type, tier)` tag match, else exact BaseType-set match.
-   - On match: append the `CustomAlertSound` line (indented to match the block) and
-     remove any `PlayAlertSound` / `PlayAlertSoundPositional` lines from that block,
-     so the custom sound is unambiguous.
-   - A donor sound may apply to multiple target blocks (all matches get it).
-4. **Hide blocks are never touched.** Nothing else in any block is modified — no
-   conditions, no colors, no icons, no ordering.
-5. **Report.** Donor entries that matched zero Show blocks are returned as a list
-   for the embed (includes tag-renames like the gold stacks, and donor rules whose
-   items the target hides).
+2. **Donor → tagged sound map.** For each donor block containing `CustomAlertSound`
+   whose Show-line comment has `$type->X` and `$tier->Y`: key = `(type, tier)`,
+   value = the full `CustomAlertSound "file.mp3" <vol>` line. (19 rules.)
+3. **Donor → override blocks.** Donor `CustomAlertSound` blocks *without* tags are
+   the FilterBlade custom rules (3: Mirror, Perfect Jeweller's, Vaal/Chance),
+   captured as whole blocks with their `BaseType ==` sets.
+4. **Tag transplant.** For each **Show** block in the fetched filter with an exact
+   `(type, tier)` match: append the `CustomAlertSound` line (indented) and remove
+   any `PlayAlertSound` / `PlayAlertSoundPositional` lines from that block, so the
+   custom sound is unambiguous. A donor sound may apply to multiple target blocks.
+5. **Visibility-safe override prepend.** For each override block, drop every
+   BaseType whose *first* referencing block in the target filter is a `Hide` (or
+   which appears in no block) — e.g. Chance Shard in uber-strict. If any BaseTypes
+   survive, prepend the override block (with the filtered BaseType list, verbatim
+   otherwise) above the target's first block under a
+   `#=== GoatSounds overrides ===` marker; if none survive, report it unapplied.
+   Prepended blocks outrank the tier blocks below — exactly how the donor works —
+   and by construction can only re-style/re-sound items the target already shows.
+6. **Hide blocks are never touched.** Existing target blocks are modified only as
+   per step 4 — no conditions, no colors, no icons, no ordering.
+7. **Idempotent.** Re-running on already-transplanted text changes nothing: tag
+   transplant skips blocks that already carry `CustomAlertSound`; the override
+   prepend skips when the marker comment is present.
+8. **Report.** Donor entries (tagged or override) that applied nowhere are returned
+   as a list for the embed. Expected against fubgun v0.10.3: 17/22 applied.
 
 ## Error handling
 
@@ -115,10 +131,11 @@ assets/goatfilter/
 
 ## Testing
 
-- `transplant.py`: unit tests on small handcrafted fixtures — tag match, BaseType
-  fallback, PlayAlertSound removal, Hide untouched, multi-block application,
+- `transplant.py`: unit tests on small handcrafted fixtures — tag match,
+  PlayAlertSound removal, Hide untouched, multi-block application, override
+  prepending with Hide-BaseType stripping, all-stripped override reported,
   unmatched reporting, idempotence (re-running on already-transplanted text doesn't
-  double-append).
+  double-append or double-prepend).
 - One integration-style test running the real donor file against a stored snippet of
   the fubgun filter (fixtures in `tests/`, no network).
 - `client.py`: mocked aiohttp session, success + failure paths, mirroring existing
