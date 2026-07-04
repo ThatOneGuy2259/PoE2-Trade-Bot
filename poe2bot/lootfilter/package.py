@@ -8,9 +8,9 @@ from .assets import mp3_paths
 SOUNDS_ZIP_NAME = "GoatSounds-mp3s.zip"
 
 
-def output_filename(filter_name: str) -> str:
+def output_filename(filter_name: str, suffix: str = "GoatSounds") -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", filter_name).strip("-.")
-    return f"{slug}_GoatSounds.filter"
+    return f"{slug}_{suffix}.filter"
 
 
 @functools.lru_cache(maxsize=1)

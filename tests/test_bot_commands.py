@@ -339,7 +339,9 @@ def test_goatfilter_embed_flags_zero_matches():
 
 # --- Fix 2: filter_id validation guard ----------------------------------------
 
-from poe2bot.bot import _valid_filter_id
+from poe2bot.bot import _valid_filter_id, _valid_min_chaos, to_price_embed
+from poe2bot.lootfilter.pricing import PricedItem
+from poe2bot.lootfilter.unhide import UnhideResult
 
 
 def test_valid_filter_id_accepts_typical_id():
@@ -360,3 +362,41 @@ def test_valid_filter_id_rejects_query_injection():
 
 def test_valid_filter_id_rejects_over_32_chars():
     assert _valid_filter_id("a" * 33) is False
+
+
+def _pf():
+    return PublicFilter(id="YP1pMltR", name="Uber-Strict Filter", owner="fubgun#1755",
+                        version="0.10.3", last_updated="2026-07-02", text="Show\n")
+
+
+def test_valid_min_chaos_range():
+    assert _valid_min_chaos(1.0) and _valid_min_chaos(0.01) and _valid_min_chaos(100000)
+    assert not _valid_min_chaos(0.0) and not _valid_min_chaos(-1) and not _valid_min_chaos(100001)
+
+
+def test_price_embed_lists_added_sorted_with_via_and_footer():
+    prices = UnhideResult(text="", added=[
+        PricedItem("Heavy Belt", 45.0, "uniques", via="Headhunter"),
+        PricedItem("Chance Shard", 2.0, "currency"),
+    ], skipped_shown=3)
+    e = to_price_embed(_pf(), prices, None, "TestLeague", 1.0, failed_categories=0)
+    field = e.fields[0].value
+    assert field.index("Heavy Belt (via Headhunter) — 45c") < field.index("Chance Shard — 2c")
+    assert "TestLeague" in e.description and "1c" in e.description
+    assert "Ritual" in (e.footer.text or "")
+
+
+def test_price_embed_zero_unhides_and_failures_noted():
+    prices = UnhideResult(text="", added=[], skipped_shown=5)
+    e = to_price_embed(_pf(), prices, None, "TestLeague", 2.0, failed_categories=3)
+    assert "Nothing hidden was worth" in e.description
+    assert "3 categories" in e.description
+
+
+def test_price_embed_overflows_into_more_line():
+    added = [PricedItem(f"Item {i:03d} With A Long Name", 100.0 - i, "currency")
+             for i in range(200)]
+    prices = UnhideResult(text="", added=added, skipped_shown=0)
+    e = to_price_embed(_pf(), prices, None, "L", 1.0, failed_categories=0)
+    assert len(e.fields) <= 3 and all(len(f.value) <= 1024 for f in e.fields)
+    assert "more" in e.fields[-1].value.splitlines()[-1]

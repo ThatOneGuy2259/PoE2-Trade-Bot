@@ -16,7 +16,9 @@ from .display import BREAKPOINT_SETTING, resolve_breakpoint, resolve_mode, exalt
 from .lootfilter.assets import load_donor_text
 from .lootfilter.client import DEFAULT_FILTER_ID, FilterFetchError
 from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_bytes
+from .lootfilter.pricing import PricedItem
 from .lootfilter.transplant import transplant
+from .lootfilter.unhide import UnhideResult
 
 log = logging.getLogger(__name__)
 
@@ -259,6 +261,47 @@ def to_goatfilter_embed(pf, result) -> discord.Embed:
     if result.unmatched:
         e.add_field(name="Not applied (no matching block)",
                     value="\n".join(result.unmatched)[:1024], inline=False)
+    return e
+
+
+def _valid_min_chaos(v: float) -> bool:
+    return 0.01 <= v <= 100000
+
+
+def _chaos_str(c: float) -> str:
+    return f"{c:g}c"
+
+
+def to_price_embed(pf, prices: UnhideResult, sounds, league: str, min_chaos: float,
+                   failed_categories: int) -> discord.Embed:
+    desc = (f"Source: **{pf.owner}** · v{pf.version} · league **{league}** · "
+            f"threshold **{_chaos_str(min_chaos)}**")
+    if sounds is not None:
+        total = len(sounds.applied) + len(sounds.unmatched)
+        desc += f"\nGoat sounds applied: **{len(sounds.applied)}/{total}**"
+    if not prices.added:
+        desc += (f"\nNothing hidden was worth ≥ {_chaos_str(min_chaos)} — "
+                 f"filter unchanged apart from sounds.")
+    if failed_categories:
+        desc += f"\n⚠️ prices unavailable for {failed_categories} categories"
+    e = discord.Embed(title=f"{pf.name} + price un-hides", description=desc)
+    lines = [f"{i.basetype} (via {i.via}) — {_chaos_str(round(i.chaos, 1))}" if i.via
+             else f"{i.basetype} — {_chaos_str(round(i.chaos, 1))}" for i in prices.added]
+    fields, cur = [], ""
+    for ln in lines:
+        if len(cur) + len(ln) + 1 > 1000 and cur:
+            if len(fields) == 2:            # last allowed field -> overflow line
+                shown = sum(f.count("\n") + 1 for f in fields) + cur.count("\n") + 1
+                cur += f"\n…and {len(lines) - shown} more (see filter)"
+                break
+            fields.append(cur); cur = ""
+        cur = f"{cur}\n{ln}" if cur else ln
+    if cur:
+        fields.append(cur)
+    for i, val in enumerate(fields):
+        e.add_field(name="Un-hidden items" if i == 0 else "…continued",
+                    value=val[:1024], inline=False)
+    e.set_footer(text='Tip: enable "apply item filter to Ritual rewards" in the game options.')
     return e
 
 
