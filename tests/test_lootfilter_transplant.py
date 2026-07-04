@@ -124,3 +124,94 @@ def test_apply_sounds_visibility_unchanged():
     strip = lambda t: [ln for ln in t.split("\n")
                        if ln.lstrip().startswith(("Show", "Hide", "BaseType", "StackSize", "Rarity"))]
     assert strip(res.text) == strip(TARGET)
+
+
+# Tests for transplant orchestrator
+from poe2bot.lootfilter.transplant import OVERRIDE_MARKER, transplant
+
+DONOR = """# donor header
+Show
+Class Currency
+BaseType == "Vaal Orb" "Orb of Chance" "Chance Shard"
+CustomAlertSound "no-d.mp3" 300
+
+Show
+BaseType == "Mirror of Kalandra"
+CustomAlertSound "magus.mp3" 300
+
+Show # $type->gold $tier->stack3 !x
+\tBaseType == "Gold"
+CustomAlertSound "kaching.mp3" 300
+"""
+
+TARGET2 = """# NeverSink header
+Show # %D6 $type->gold $tier->stack3 !x
+\tStackSize >= 5000
+\tBaseType == "Gold"
+\tPlayAlertSound 6 300
+
+Show # $type->currency $tier->s !s
+\tBaseType == "Divine Orb" "Mirror of Kalandra" "Vaal Orb" "Orb of Chance"
+
+Hide # %H5 $type->currency $tier->d !d
+\tBaseType == "Chance Shard"
+"""
+
+
+def test_transplant_prepends_overrides_above_first_block():
+    res = transplant(TARGET2, DONOR)
+    assert OVERRIDE_MARKER in res.text
+    assert res.text.index(OVERRIDE_MARKER) < res.text.index("Show # %D6")
+    assert res.text.index("# NeverSink header") < res.text.index(OVERRIDE_MARKER)
+    assert 'CustomAlertSound "magus.mp3" 300' in res.text
+
+
+def test_transplant_strips_hidden_basetypes_from_overrides():
+    res = transplant(TARGET2, DONOR)
+    override_zone = res.text[: res.text.index("Show # %D6")]
+    assert '"Chance Shard"' not in override_zone      # first ref in target is a Hide
+    assert '"Vaal Orb"' in override_zone and '"Orb of Chance"' in override_zone
+    # the Hide block itself is untouched
+    assert 'BaseType == "Chance Shard"' in res.text
+
+
+def test_transplant_drops_override_when_all_basetypes_hidden():
+    target = 'Hide # x\n\tBaseType == "Vaal Orb" "Orb of Chance" "Chance Shard"\n'
+    donor = ('Show\nBaseType == "Vaal Orb" "Orb of Chance" "Chance Shard"\n'
+             'CustomAlertSound "no-d.mp3" 300\n')
+    res = transplant(target, donor)
+    assert OVERRIDE_MARKER not in res.text
+    assert "Chance Shard, Orb of Chance, Vaal Orb" in res.unmatched
+
+
+def test_transplant_merges_tag_and_override_reports():
+    res = transplant(TARGET2, DONOR)
+    assert "gold/stack3" in res.applied                          # tag transplant
+    assert "Mirror of Kalandra" in res.applied                   # override
+    assert "Chance Shard, Orb of Chance, Vaal Orb" in res.applied  # partially stripped still applies
+
+
+def test_transplant_is_idempotent():
+    once = transplant(TARGET2, DONOR)
+    twice = transplant(once.text, DONOR)
+    assert twice.text == once.text
+    assert twice.applied == once.applied and twice.unmatched == once.unmatched
+
+
+def test_transplant_visibility_of_target_blocks_unchanged():
+    res = transplant(TARGET2, DONOR)
+    tail = res.text[res.text.index("Show # %D6") :]   # target blocks, past the override zone
+    strip = lambda t: [ln for ln in t.split("\n")
+                       if ln.lstrip().startswith(("Show", "Hide", "BaseType", "StackSize"))]
+    assert strip(tail) == strip(TARGET2)              # TARGET2's preamble has no such lines
+
+
+from poe2bot.lootfilter.assets import load_donor_text
+
+
+def test_real_donor_yields_19_tagged_rules_and_3_overrides():
+    donor = load_donor_text()
+    assert len(donor_sound_map(donor)) == 19
+    labels = [ob.label for ob in donor_override_blocks(donor)]
+    assert len(labels) == 3
+    assert "Mirror of Kalandra" in labels and "Perfect Jeweller's Orb" in labels

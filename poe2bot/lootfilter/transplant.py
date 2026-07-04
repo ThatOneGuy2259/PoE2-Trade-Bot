@@ -104,3 +104,53 @@ def apply_sounds(target: str, rules: dict[tuple[str, str], SoundRule]) -> Transp
     all_labels = {r.label for r in rules.values()}
     return TransplantResult(text="".join(out), applied=sorted(applied),
                             unmatched=sorted(all_labels - applied))
+
+
+OVERRIDE_MARKER = "#=== GoatSounds overrides ==="
+_BASETYPE_LINE = re.compile(r"^(\s*BaseType\s*==?\s*).*$", re.M)
+
+
+def _first_verb(target_blocks: list[str], basetype: str) -> str | None:
+    """'Show'/'Hide' of the first target block referencing basetype, else None."""
+    for b in target_blocks:
+        if b.startswith(("Show", "Hide")) and basetype in _basetypes_of(b):
+            return "Show" if b.startswith("Show") else "Hide"
+    return None
+
+
+def _filter_override(ob: OverrideBlock, target_blocks: list[str]) -> str | None:
+    """Override block text with only the BaseTypes the target shows; None if empty."""
+    kept = [bt for bt in sorted(ob.basetypes)
+            if _first_verb(target_blocks, bt) == "Show"]
+    if not kept:
+        return None
+    quoted = " ".join(f'"{bt}"' for bt in kept)
+    return _BASETYPE_LINE.sub(lambda m: m.group(1) + quoted, ob.text, count=1)
+
+
+def transplant(target: str, donor: str) -> TransplantResult:
+    result = apply_sounds(target, donor_sound_map(donor))
+    overrides = donor_override_blocks(donor)
+    applied, unmatched = set(result.applied), set(result.unmatched)
+    text = result.text
+    if OVERRIDE_MARKER in text:                       # already prepended -> idempotent
+        for ob in overrides:
+            (applied if _CUSTOM_SOUND.search(ob.text).group(1) in text
+             else unmatched).add(ob.label)
+    else:
+        target_blocks = split_blocks(target)
+        kept_texts = []
+        for ob in overrides:
+            filtered = _filter_override(ob, target_blocks)
+            if filtered is None:
+                unmatched.add(ob.label)
+            else:
+                kept_texts.append(filtered)
+                applied.add(ob.label)
+        if kept_texts:
+            section = OVERRIDE_MARKER + "\n" + "\n\n".join(kept_texts) + "\n\n"
+            blocks = split_blocks(text)
+            first = next((i for i, b in enumerate(blocks)
+                          if b.startswith(("Show", "Hide"))), len(blocks))
+            text = "".join(blocks[:first]) + section + "".join(blocks[first:])
+    return TransplantResult(text=text, applied=sorted(applied), unmatched=sorted(unmatched))
