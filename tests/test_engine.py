@@ -119,6 +119,17 @@ def test_demand_collapse_fires():
     assert ev is not None and ev.cls == "DEMAND_COLLAPSE"
 
 
+def test_demand_collapse_wfs_is_positive_for_valuable_liquid_item():
+    """DEMAND_COLLAPSE events must carry a real WFS (not the old hardcoded 0.0), else they always
+    lose the per-category top-K cap to any PRICE event, silently suppressing this alert class."""
+    cfg = _cfg()
+    obs = _cur(200.0, vol=9000.0, src_ts=5000)       # valuable (200 ex), still has some volume
+    baseline = [90000.0] * 20                        # median 90000 -> drop 90% >= 50%
+    ev = evaluate_demand(obs, baseline, early_league=False, cfg=cfg, anchor=Anchor(250.0, 1.0))
+    assert ev is not None and ev.cls == "DEMAND_COLLAPSE"
+    assert ev.wfs > 0.0
+
+
 def test_demand_collapse_blocked_below_floor():
     cfg = _cfg()                            # demand_min_volume default 5000
     obs = _cur(1.0, vol=1000.0, src_ts=5000)
@@ -432,4 +443,30 @@ async def test_topk_ranks_by_wfs_not_raw_severity(tmp_path):
                                   now_ts=100_010, cfg=cfg)
     assert len(kept) == 1 and overflow == 1            # BOTH fired; cap chose one
     assert kept[0].item_id == "bigval"                 # WFS ordering, not raw severity
+    await s.close()
+
+
+async def test_demand_event_survives_topk_cap_against_price_event(tmp_path):
+    """A big DEMAND_COLLAPSE on a high-value, high-volume item must outrank a modest PRICE
+    jump on a cheap, thin item under the per-category top-K cap. Before the fix, DEMAND_COLLAPSE
+    always carried wfs=0.0 and was silently starved out by any PRICE event, regardless of size."""
+    s = await Store.open(str(tmp_path / "t.db"))
+    cfg = _cfg(top_k=1)
+    # seed base_ts=280_000 so both the 24h price window and the 48h volume window are satisfied
+    # for src_ts~299_900, while now_ts=300_000 clears the 48h early-league mute (in_early_league
+    # would otherwise force evaluate_demand to return None regardless of WFS).
+    # richcollapse: high-value (200 ex), historically deep (90000 daily volume) item whose demand
+    # collapses (volume drops >90%) at an UNCHANGED price, so only DEMAND_COLLAPSE fires for it.
+    await _seed_flat(s, "richcollapse", base_ts=280_000, price=200.0, vol=90000.0)
+    # cheapjump: a modest (but fast-path-qualifying) +50% price jump on a cheap, thin item.
+    await _seed_flat(s, "cheapjump", base_ts=280_000, price=3.0, vol=1500.0)
+    obss = [
+        _cur(200.0, vol=9000.0, src_ts=299_900, item="richcollapse"),   # price flat, volume collapses
+        _cur(4.5, vol=1500.0, src_ts=299_901, item="cheapjump"),         # +50% log-move, fast-path
+    ]
+    kept, overflow = await detect(s, obss, Anchor(250.0, 1.0), league_started_at=0,
+                                  now_ts=300_000, cfg=cfg)
+    assert len(kept) == 1 and overflow == 1             # both fired; cap chose one
+    assert kept[0].item_id == "richcollapse"            # demand event's real WFS wins the cap
+    assert kept[0].cls == "DEMAND_COLLAPSE"
     await s.close()
