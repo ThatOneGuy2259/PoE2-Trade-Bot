@@ -1,6 +1,6 @@
 import pytest
 from poe2bot.store import Store
-from poe2bot.models import Observation, LiquidityTier
+from poe2bot.models import Observation, LiquidityTier, AlertEvent
 
 def _obs(item_id="divine", src_ts=100, price=1.0, vol=500.0, league="L"):
     return Observation(item_id=item_id, league_id=league, src_ts=src_ts, wall_ts=src_ts,
@@ -82,3 +82,42 @@ async def test_open_is_idempotent_re_migration(tmp_path):
     s2 = await Store.open(p)                                  # second open re-runs _migrate harmlessly
     assert (await s2.get_detector_state("nope"))["cusum_pos"] == 0.0
     await s2.close()
+
+
+def _evt(name="Divine Orb", cls="CRASH", pct=-8.2):
+    return AlertEvent(item_id=name.lower().replace(" ", "-"), name=name, cls=cls,
+                      direction="down" if pct < 0 else "up", magnitude=0.1,
+                      pct_move=pct, baseline=1.0, current=0.9, severity=2.0,
+                      liq_tier=LiquidityTier.HIGH, trade_id=None, wfs=1.0,
+                      price_exalt=340.0, price_div=0.5, price_chaos=41.2)
+
+
+async def test_recent_fired_alerts_window_filter_and_order(tmp_path):
+    store = await Store.open(str(tmp_path / "t.db"))
+    await store.record_alert(_evt("Old Crash"), True, None, src_ts=1000)
+    await store.record_alert(_evt("New Crash"), True, None, src_ts=5000)
+    await store.record_alert(_evt("Jumpy", cls="JUMP", pct=9.0), True, None, src_ts=5000)
+    await store.record_alert(_evt("Suppressed"), False, "cooldown", src_ts=5000)
+    rows = await store.recent_fired_alerts(("CRASH", "DEMAND_COLLAPSE"), since_ts=2000)
+    assert [r["name"] for r in rows] == ["New Crash"]
+    assert rows[0]["pct_move"] == -8.2 and rows[0]["price_chaos"] == 41.2
+    both = await store.recent_fired_alerts(("CRASH",), since_ts=0)
+    assert [r["name"] for r in both] == ["New Crash", "Old Crash"]   # DESC
+    await store.close()
+
+
+async def test_alert_log_migration_adds_render_columns(tmp_path):
+    import aiosqlite
+    path = str(tmp_path / "old.db")
+    async with aiosqlite.connect(path) as db:   # pre-existing DB without new columns
+        await db.execute(
+            "CREATE TABLE alert_log (alert_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "item_id TEXT, src_ts INTEGER, cls TEXT, direction TEXT, magnitude REAL,"
+            "baseline REAL, current REAL, severity REAL, fired INTEGER,"
+            "suppressed_reason TEXT)")
+        await db.commit()
+    store = await Store.open(path)              # must migrate, not crash
+    await store.record_alert(_evt(), True, None, src_ts=10)
+    rows = await store.recent_fired_alerts(("CRASH",), since_ts=0)
+    assert rows[0]["name"] == "Divine Orb"
+    await store.close()

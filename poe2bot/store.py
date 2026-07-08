@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS detector_state (
 CREATE TABLE IF NOT EXISTS alert_log (
   alert_id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT, src_ts INTEGER, cls TEXT,
   direction TEXT, magnitude REAL, baseline REAL, current REAL, severity REAL,
-  fired INTEGER, suppressed_reason TEXT);
+  fired INTEGER, suppressed_reason TEXT,
+  name TEXT, pct_move REAL, price_chaos REAL, price_exalt REAL, liq_tier INTEGER);
 """
 
 _STATE_DEFAULTS = {"mu_frozen": None, "n_obs": 0, "last_fire_up_ts": 0,
@@ -36,6 +37,13 @@ async def _migrate(db: aiosqlite.Connection) -> None:
     for col in ("cusum_pos", "cusum_neg"):
         if col not in cols:
             await db.execute(f"ALTER TABLE detector_state ADD COLUMN {col} REAL DEFAULT 0")
+
+    cur = await db.execute("PRAGMA table_info(alert_log)")
+    cols = {r["name"] for r in await cur.fetchall()}
+    for col, typ in (("name", "TEXT"), ("pct_move", "REAL"), ("price_chaos", "REAL"),
+                     ("price_exalt", "REAL"), ("liq_tier", "INTEGER")):
+        if col not in cols:
+            await db.execute(f"ALTER TABLE alert_log ADD COLUMN {col} {typ}")
 
 
 class Store:
@@ -164,10 +172,23 @@ class Store:
                            suppressed_reason: str | None, src_ts: int) -> None:
         await self._db.execute(
             "INSERT INTO alert_log(item_id,src_ts,cls,direction,magnitude,baseline,current,"
-            "severity,fired,suppressed_reason) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "severity,fired,suppressed_reason,name,pct_move,price_chaos,price_exalt,liq_tier)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (event.item_id, src_ts, event.cls, event.direction, event.magnitude,
-             event.baseline, event.current, event.severity, int(fired), suppressed_reason))
+             event.baseline, event.current, event.severity, int(fired), suppressed_reason,
+             event.name, event.pct_move, event.price_chaos, event.price_exalt,
+             int(event.liq_tier)))
         await self._db.commit()
+
+    async def recent_fired_alerts(self, cls_in: tuple[str, ...], since_ts: int) -> list[dict]:
+        """Fired alerts for the dashboard's rolling window, newest first."""
+        marks = ",".join("?" * len(cls_in))
+        cur = await self._db.execute(
+            f"SELECT item_id,name,cls,direction,pct_move,price_chaos,price_exalt,"
+            f"liq_tier,src_ts FROM alert_log WHERE fired=1 AND src_ts>=? "
+            f"AND cls IN ({marks}) ORDER BY src_ts DESC",
+            (since_ts, *cls_in))
+        return [dict(r) for r in await cur.fetchall()]
 
     async def prune(self, now_ts: int, raw_keep_days: int = 14) -> None:
         cutoff = now_ts - raw_keep_days * 86400
