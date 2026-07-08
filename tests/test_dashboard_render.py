@@ -35,6 +35,26 @@ def test_price_section_empty_state():
     assert "nothing in the last 6h" in e.description
 
 
+def test_price_section_null_row_from_pre_dashboard_schema_renders_without_raising():
+    row = {"item_id": "some-item-id", "name": None, "cls": "CRASH", "direction": None,
+           "pct_move": None, "price_chaos": None, "price_exalt": None,
+           "liq_tier": None, "src_ts": 1234}
+    e = render_price_section([row], "drops", now_ts=2000, window_h=6)
+    assert "some-item-id" in e.description
+    assert "?%" in e.description
+    assert "?" in e.description
+
+
+def test_price_section_demand_collapse_marks_vol_crash_does_not():
+    vol_row = _row("Divine Orb", -60.0, 5000, cls="DEMAND_COLLAPSE")
+    crash_row = _row("Chaos Orb", -60.0, 4000, cls="CRASH")
+    e = render_price_section([vol_row, crash_row], "drops", now_ts=6000, window_h=6)
+    assert "-60.0% vol" in e.description
+    lines = e.description.split("\n")
+    crash_line = next(l for l in lines if "Chaos Orb" in l)
+    assert "vol" not in crash_line
+
+
 def _route(name, pct):
     return Route(legs=(Leg("divine", name, 0.03, 2000), Leg(name, "chaos", 250.0, 1500),
                        Leg("chaos", "divine", 0.00013, 90000)), profit_pct=pct)

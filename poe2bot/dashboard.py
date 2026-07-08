@@ -21,14 +21,22 @@ def fmt_fills(n: int) -> str:
 def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int,
                          overflow: int = 0, mode: str = "chaos") -> discord.Embed:
     def price(r):
-        return (f"{r['price_exalt']:.4g}ex" if mode == "exalt"
-                else f"{r['price_chaos']:.4g}c")
-    lines = [f"**{r['name']}**  {r['pct_move']:+.1f}% · {price(r)} · "
+        p = r["price_exalt"] if mode == "exalt" else r["price_chaos"]
+        if p is None:
+            return "?"
+        return f"{p:.4g}ex" if mode == "exalt" else f"{p:.4g}c"
+    def pct(r):
+        p = r["pct_move"]
+        text = f"{p:+.1f}%" if p is not None else "?%"
+        if r.get("cls") == "DEMAND_COLLAPSE":
+            text += " vol"
+        return text
+    lines = [f"**{r['name'] or r['item_id']}**  {pct(r)} · {price(r)} · "
              f"<t:{r['src_ts']}:R>" for r in rows[:_MAX_ROWS]]
     if len(rows) > _MAX_ROWS:
         lines.append(f"+{len(rows) - _MAX_ROWS} more in window")
     e = discord.Embed(title=_PRICE_TITLES[kind],
-                      description="\n".join(lines) or f"nothing in the last {window_h}h")
+                      description=("\n".join(lines) or f"nothing in the last {window_h}h")[:4096])
     footer = f"last {window_h}h · updated <t:{now_ts}:R>"
     if overflow:
         footer = f"{overflow} suppressed by top-K cap <t:{now_ts}:R> · " + footer
