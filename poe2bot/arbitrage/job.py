@@ -34,11 +34,12 @@ def _fmt_fills(n: int) -> str:
     return f"{n/1000:.1f}k" if n >= 1000 else str(n)
 
 
-def to_arb_embed(routes, anchor_dev: float, league: str) -> discord.Embed:
+def to_arb_embed(routes, anchor_dev: float, league: str, names: dict | None = None) -> discord.Embed:
     e = discord.Embed(title=f"💱 Exchange premiums — {league}")
     lines = []
     for r in routes[:5]:
-        path = " → ".join([r.legs[0].frm] + [l.to for l in r.legs])
+        path = " → ".join([(names or {}).get(r.legs[0].frm, r.legs[0].frm)] +
+                          [(names or {}).get(l.to, l.to) for l in r.legs])
         lines.append(f"**{path}  {r.profit_pct:+.1f}%**")
         lines.append("  " + " · ".join(
             f"{l.frm}→{l.to} @{l.rate:.4g} ({_fmt_fills(l.fills)} fills)" for l in r.legs))
@@ -61,7 +62,9 @@ async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
     if not league:
         raise ArbScanError("no league resolved — set one with /setleague")
     snap = await scout.get_exchange_snapshot(league)
-    epoch = int(snap.get("Epoch", 0))
+    epoch = int(snap.get("Epoch") or 0)
+    if epoch <= 0:
+        raise ArbScanError("exchange snapshot has no Epoch — poe2scout API change?")
     # Same snapshot as last cycle -> nothing can change; skip BEFORE the ~2.6 MB
     # pairs fetch (spec: "skip the cycle entirely"). Policy re-checks as defense.
     if not force and epoch == policy.last_epoch:
@@ -69,10 +72,11 @@ async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
     pairs = await scout.get_exchange_pairs(league)
     cfg = await load_engine_config(store)
     routes, anchor_dev = find_routes(build_market(pairs), cfg)
+    names = await store.item_names(league)
     if force:
         return routes, anchor_dev, league
     to_alert = policy.update(epoch, routes)
     await notify({"arb": {"routes": routes, "new_keys": {r.key for r in to_alert},
                           "anchor_dev": anchor_dev, "league": league,
-                          "epoch_ts": epoch}})
+                          "epoch_ts": epoch, "names": names}})
     return routes, anchor_dev, league

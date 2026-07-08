@@ -1,5 +1,6 @@
+import pytest
 from poe2bot.arbitrage.engine import EngineConfig, Leg, Route
-from poe2bot.arbitrage.job import DEFAULTS, load_engine_config, run_arb_scan, to_arb_embed
+from poe2bot.arbitrage.job import DEFAULTS, ArbScanError, load_engine_config, run_arb_scan, to_arb_embed
 from poe2bot.arbitrage.policy import AlertPolicy
 
 
@@ -9,6 +10,7 @@ class FakeStore:
         self._l = league
     async def get_setting(self, key): return self._s.get(key)
     async def get_active_league(self): return self._l
+    async def item_names(self, league): return getattr(self, "names", {})
 
 
 def _r(pct=30.0):
@@ -89,3 +91,30 @@ async def test_run_arb_scan_force_reports_without_alerting_or_mutating():
     assert routes and sent == []                    # forced: reports, never notifies
     await run_arb_scan(store, scout, policy, notify)
     assert sent and sent[0]["arb"]["new_keys"] == set()   # policy saw epoch 1000 as ITS first
+
+
+async def test_missing_epoch_raises_arb_scan_error():
+    class NoEpochScout(FakeScout):
+        async def get_exchange_snapshot(self, league): return {}
+
+    async def _no_notify(p): pass
+
+    with pytest.raises(ArbScanError, match="Epoch"):
+        await run_arb_scan(FakeStore({"arb_min_fills": "100",
+                                      "arb_min_notional_ex": "100"}),
+                           NoEpochScout(), AlertPolicy(), _no_notify)
+
+
+async def test_payload_carries_names_and_embed_uses_them():
+    sent = []
+    async def notify(p): sent.append(p)
+
+    async def _no_notify(p): pass
+
+    store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
+    store.names = {"omen": "Omen of Testing"}          # FakeStore gains item_names
+    await run_arb_scan(store, FakeScout(), AlertPolicy(), notify)
+    names = sent[0]["arb"]["names"]
+    assert names["omen"] == "Omen of Testing"
+    e = to_arb_embed(sent[0]["arb"]["routes"], 1.0, "L", names=names)
+    assert "Omen of Testing" in e.description and "omen →" not in e.description

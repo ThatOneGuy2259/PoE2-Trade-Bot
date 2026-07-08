@@ -682,6 +682,10 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             await interaction.followup.send(
                 f"No routes above thresholds right now (model noise ±{anchor_dev:.1f}%).")
             return
-        await interaction.followup.send(embed=to_arb_embed(routes, anchor_dev, league))
+        try:
+            names = await store.item_names(await store.get_active_league() or league)
+        except Exception:
+            names = {}
+        await interaction.followup.send(embed=to_arb_embed(routes, anchor_dev, league, names=names))
 
     return bot
