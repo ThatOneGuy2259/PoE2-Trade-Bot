@@ -71,3 +71,73 @@ def render_status(s: dict) -> discord.Embed:
         lines.append("📌 couldn't pin dashboard messages (need Manage Messages)")
     e = discord.Embed(title="🩺 Status", description="\n".join(lines))
     return e
+
+
+import asyncio
+import logging
+
+log = logging.getLogger("poe2bot.dashboard")
+
+
+class Dashboard:
+    """Owns the four anchor messages: edit in place, recreate on loss."""
+
+    def __init__(self, bot, store, fallback_channel_id: int | None):
+        # bot may be None at construction (main.py builds Dashboard before the bot);
+        # attach_bot() MUST be called before any update — synchronously, no await
+        # between build_bot returning and attach_bot.
+        self._bot, self._store, self._fallback = bot, store, fallback_channel_id
+        self._lock = asyncio.Lock()
+        self.pin_warning = False
+
+    def attach_bot(self, bot) -> None:
+        self._bot = bot
+
+    async def _channel(self):
+        v = await self._store.get_setting("alert_channel_id")
+        cid = int(v) if v else self._fallback
+        return self._bot.get_channel(cid) if cid else None
+
+    async def update(self, section: str, embed) -> None:
+        async with self._lock:
+            channel = await self._channel()
+            if channel is None:
+                return
+            key = f"dash_msg_{section}"
+            anchor = await self._store.get_setting(key)
+            if anchor:
+                ch_id, _, msg_id = anchor.partition(":")
+                if int(ch_id) == channel.id:
+                    try:
+                        msg = await channel.fetch_message(int(msg_id))
+                        await msg.edit(embed=embed)
+                        return
+                    except discord.NotFound:
+                        pass                      # deleted -> recreate below
+            msg = await channel.send(embed=embed)
+            try:
+                await msg.pin()
+                self.pin_warning = False          # clears once pinning works again
+            except discord.Forbidden:
+                self.pin_warning = True
+                log.warning("can't pin dashboard message in #%s", channel.id)
+            await self._store.set_setting(key, f"{channel.id}:{msg.id}")
+
+    async def move_to(self, channel_id: int) -> None:
+        """Best-effort cleanup of old anchors; new ones appear on next update."""
+        async with self._lock:
+            for section in SECTIONS:
+                key = f"dash_msg_{section}"
+                anchor = await self._store.get_setting(key)
+                if not anchor:
+                    continue
+                ch_id, _, msg_id = anchor.partition(":")
+                ch = self._bot.get_channel(int(ch_id))
+                if ch is not None:
+                    try:
+                        msg = await ch.fetch_message(int(msg_id))
+                        await msg.unpin()
+                        await msg.delete()
+                    except discord.HTTPException:
+                        pass
+                await self._store.set_setting(key, "")
