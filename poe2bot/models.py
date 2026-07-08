@@ -34,6 +34,7 @@ class Observation:
     trade_id: str | None
     valid: bool
     gap: bool = False
+    base_type: str | None = None
 
 
 @dataclass(frozen=True)

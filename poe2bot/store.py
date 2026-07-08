@@ -10,9 +10,8 @@ CREATE TABLE IF NOT EXISTS league (
 CREATE TABLE IF NOT EXISTS obs (
   item_id TEXT, league_id TEXT, src_ts INTEGER, wall_ts INTEGER, name TEXT, category TEXT,
   is_currency_pair INTEGER, log_price REAL, price_exalt REAL, volume REAL, vol_daily REAL,
-  stock REAL, doi REAL, liq_tier INTEGER, trade_id TEXT, valid INTEGER, gap INTEGER,
+  stock REAL, doi REAL, liq_tier INTEGER, trade_id TEXT, valid INTEGER, gap INTEGER, base_type TEXT,
   PRIMARY KEY (item_id, src_ts));
-CREATE INDEX IF NOT EXISTS ix_obs_item_ts ON obs(item_id, src_ts);
 CREATE TABLE IF NOT EXISTS detector_state (
   item_id TEXT PRIMARY KEY, mu_frozen REAL, n_obs INTEGER DEFAULT 0,
   last_fire_up_ts INTEGER DEFAULT 0, last_fire_dn_ts INTEGER DEFAULT 0,
@@ -21,7 +20,8 @@ CREATE TABLE IF NOT EXISTS alert_log (
   alert_id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT, src_ts INTEGER, cls TEXT,
   direction TEXT, magnitude REAL, baseline REAL, current REAL, severity REAL,
   fired INTEGER, suppressed_reason TEXT,
-  name TEXT, pct_move REAL, price_chaos REAL, price_exalt REAL, liq_tier INTEGER);
+  name TEXT, pct_move REAL, price_chaos REAL, price_exalt REAL, liq_tier INTEGER, wfs REAL);
+CREATE INDEX IF NOT EXISTS ix_alert_log_fired_ts ON alert_log(fired, src_ts);
 """
 
 _STATE_DEFAULTS = {"mu_frozen": None, "n_obs": 0, "last_fire_up_ts": 0,
@@ -45,6 +45,16 @@ async def _migrate(db: aiosqlite.Connection) -> None:
         if col not in cols:
             await db.execute(f"ALTER TABLE alert_log ADD COLUMN {col} {typ}")
 
+    await db.execute("DROP INDEX IF EXISTS ix_obs_item_ts")
+    cur = await db.execute("PRAGMA table_info(obs)")
+    if "base_type" not in {r["name"] for r in await cur.fetchall()}:
+        await db.execute("ALTER TABLE obs ADD COLUMN base_type TEXT")
+    cur = await db.execute("PRAGMA table_info(alert_log)")
+    if "wfs" not in {r["name"] for r in await cur.fetchall()}:
+        await db.execute("ALTER TABLE alert_log ADD COLUMN wfs REAL")
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS ix_alert_log_fired_ts ON alert_log(fired, src_ts)")
+
 
 class Store:
     def __init__(self, db: aiosqlite.Connection):
@@ -54,6 +64,8 @@ class Store:
     async def open(cls, path: str) -> "Store":
         db = await aiosqlite.connect(path)
         db.row_factory = aiosqlite.Row
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA synchronous=NORMAL")
         await db.executescript(_SCHEMA)
         await _migrate(db)
         await db.commit()
@@ -104,12 +116,12 @@ class Store:
         try:
             await self._db.execute(
                 "INSERT INTO obs(item_id,league_id,src_ts,wall_ts,name,category,is_currency_pair,"
-                "log_price,price_exalt,volume,vol_daily,stock,doi,liq_tier,trade_id,valid,gap) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "log_price,price_exalt,volume,vol_daily,stock,doi,liq_tier,trade_id,valid,gap,base_type) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (obs.item_id, obs.league_id, obs.src_ts, obs.wall_ts, obs.name, obs.category,
                  int(obs.is_currency_pair), obs.log_price, obs.price_exalt, obs.volume,
                  obs.vol_daily, obs.stock, obs.doi, int(obs.liq_tier), obs.trade_id,
-                 int(obs.valid), int(obs.gap)))
+                 int(obs.valid), int(obs.gap), obs.base_type))
             await self._db.commit()
             return True
         except aiosqlite.IntegrityError:
@@ -138,6 +150,21 @@ class Store:
             "SELECT item_id, name, MAX(src_ts) FROM obs WHERE league_id=? GROUP BY item_id "
             "ORDER BY name", (league_id,))
         return [(r["name"], r["item_id"]) for r in await cur.fetchall()]
+
+    async def item_names(self, league_id: str) -> dict[str, str]:
+        """Latest display name per item_id — e.g. arb ApiId -> poe2scout Text."""
+        cur = await self._db.execute(
+            "SELECT item_id, name, MAX(src_ts) FROM obs WHERE league_id=? GROUP BY item_id",
+            (league_id,))
+        return {r["item_id"]: r["name"] for r in await cur.fetchall() if r["name"]}
+
+    async def latest_prices(self, league_id: str) -> list[dict]:
+        """Latest observation per item (valid rows only) for store-backed pricing."""
+        cur = await self._db.execute(
+            "SELECT item_id, name, base_type, category, is_currency_pair, price_exalt,"
+            " MAX(src_ts) AS src_ts FROM obs WHERE league_id=? AND valid=1"
+            " GROUP BY item_id", (league_id,))
+        return [dict(r) for r in await cur.fetchall()]
 
     async def price_log_window(self, item_id: str, since_ts: int) -> list[float]:
         cur = await self._db.execute(
@@ -172,12 +199,12 @@ class Store:
                            suppressed_reason: str | None, src_ts: int) -> None:
         await self._db.execute(
             "INSERT INTO alert_log(item_id,src_ts,cls,direction,magnitude,baseline,current,"
-            "severity,fired,suppressed_reason,name,pct_move,price_chaos,price_exalt,liq_tier)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "severity,fired,suppressed_reason,name,pct_move,price_chaos,price_exalt,liq_tier,wfs)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (event.item_id, src_ts, event.cls, event.direction, event.magnitude,
              event.baseline, event.current, event.severity, int(fired), suppressed_reason,
              event.name, event.pct_move, event.price_chaos, event.price_exalt,
-             int(event.liq_tier)))
+             int(event.liq_tier), event.wfs))
         await self._db.commit()
 
     async def recent_fired_alerts(self, cls_in: tuple[str, ...], since_ts: int) -> list[dict]:
@@ -185,7 +212,7 @@ class Store:
         marks = ",".join("?" * len(cls_in))
         cur = await self._db.execute(
             f"SELECT item_id,name,cls,direction,pct_move,price_chaos,price_exalt,"
-            f"liq_tier,src_ts FROM alert_log WHERE fired=1 AND src_ts>=? "
+            f"liq_tier,src_ts,wfs FROM alert_log WHERE fired=1 AND src_ts>=? "
             f"AND cls IN ({marks}) ORDER BY src_ts DESC",
             (since_ts, *cls_in))
         return [dict(r) for r in await cur.fetchall()]
@@ -193,6 +220,7 @@ class Store:
     async def prune(self, now_ts: int, raw_keep_days: int = 14) -> None:
         cutoff = now_ts - raw_keep_days * 86400
         await self._db.execute("DELETE FROM obs WHERE src_ts < ?", (cutoff,))
+        await self._db.execute("DELETE FROM alert_log WHERE src_ts < ?", (cutoff,))
         await self._db.commit()
 
 
@@ -203,4 +231,5 @@ def _row_to_obs(row) -> Observation:
         is_currency_pair=bool(row["is_currency_pair"]), log_price=row["log_price"],
         price_exalt=row["price_exalt"], volume=row["volume"], vol_daily=row["vol_daily"],
         stock=row["stock"], doi=row["doi"], liq_tier=LiquidityTier(row["liq_tier"]),
-        trade_id=row["trade_id"], valid=bool(row["valid"]), gap=bool(row["gap"]))
+        trade_id=row["trade_id"], valid=bool(row["valid"]), gap=bool(row["gap"]),
+        base_type=row["base_type"])
