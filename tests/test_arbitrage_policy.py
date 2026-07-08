@@ -51,3 +51,11 @@ def test_one_cycle_gap_does_not_reset_alerted_state():
     # (a buggy reset would treat this as a fresh route and alert after 2 epochs)
     assert p.update(5, [route("omen", 35)]) == []
     assert p.update(6, [route("omen", 41)]) != []           # +11pp vs 30: alerts
+
+
+def test_pre_alert_streak_resets_on_any_gap():
+    p = AlertPolicy()
+    p.update(1, [route("omen", 30)])                        # streak 1
+    p.update(2, [])                                          # gap before ever alerting
+    assert p.update(3, [route("omen", 30)]) == []           # NOT consecutive: no alert
+    assert p.update(4, [route("omen", 30)]) != []           # 3,4 consecutive: alerts
