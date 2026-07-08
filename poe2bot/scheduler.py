@@ -58,10 +58,13 @@ async def poll_once(store, client, cfg: DetectConfig, now_ts: int, breaker, noti
     started = await store.get_league_started_at(league)
     if started == 0:
         # bootstrap once (persisted) so the early-league mute has a real anchor;
-        # poe2scout exposes no real league start date, so first-poll time is the Phase-1 proxy
-        await store.upsert_league(league, league, league, now_ts, anchor.divine_exalt, anchor.chaos_divine)
-        await store.set_active_league(league)
+        # poe2scout exposes no real league start date, so first-poll time is the proxy
         started = now_ts
+    # Re-assert every poll: rollovers and /setleague changes must always converge the
+    # active league onto whatever we actually poll (idempotent upsert).
+    await store.upsert_league(league, league, league, started, anchor.divine_exalt,
+                              anchor.chaos_divine)
+    await store.set_active_league(league)
     # Fetch each configured category; one bad category is skipped (logged), not fatal. The
     # breaker only trips when EVERY category fetch fails (a systemic source outage).
     categories = _scanned_categories(await store.get_setting("categories"))
@@ -105,12 +108,15 @@ async def poll_once(store, client, cfg: DetectConfig, now_ts: int, breaker, noti
     mode = await resolve_mode(store, anchor.divine_exalt, anchor.chaos_divine)
     ups = [ev for ev in kept if ev.direction == "up"]
     downs = [ev for ev in kept if ev.direction == "down"]
-    if ups:
-        await notify({"digest": ups, "kind": "jumps", "mode": mode})
-    if downs:
-        await notify({"digest": downs, "kind": "drops", "mode": mode})
-    if overflow > 0:
-        await notify({"overflow": overflow})
     await store.set_setting("last_poll_ts", str(now_ts))
     breaker.record_success()
+    try:
+        if ups:
+            await notify({"digest": ups, "kind": "jumps", "mode": mode})
+        if downs:
+            await notify({"digest": downs, "kind": "drops", "mode": mode})
+        if overflow > 0:
+            await notify({"overflow": overflow})
+    except Exception as e:   # Discord hiccup must not read as a source outage
+        log.warning("dashboard notify failed: %s", e)
     return len(kept)
