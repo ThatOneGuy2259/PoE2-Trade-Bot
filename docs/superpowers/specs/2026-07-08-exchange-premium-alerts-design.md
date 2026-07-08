@@ -73,10 +73,11 @@ any data source) is explicitly footnoted.
   15–360, persisted in settings, live-rescheduled on change.
 - Epoch dedup: if the snapshot `Epoch` hasn't advanced, skip the cycle entirely.
 - Churn damping (hourly ratio noise is ~±15%, so both bars sit above it): a route
-  first alerts only after qualifying in **2 consecutive epochs**; an already-alerted
-  route re-alerts only if profit improved ≥ **10 percentage points**, or it dropped
-  out for ≥ 2 cycles and re-qualified twice again (in-memory state; restart resets
-  the persistence counter — worst case one delayed, none duplicated).
+  first alerts only after qualifying in **2 consecutive epochs** — any pre-alert gap
+  resets the streak. An already-alerted route re-alerts only if profit improved ≥
+  **10 percentage points**; its baseline survives a 1-cycle dropout, and a ≥2-cycle
+  dropout fully resets it back to the consecutiveness rule (in-memory state; restart
+  resets the persistence counter — worst case one delayed alert, none duplicated).
 - Embed: top 5 routes, each as `div → Omen of Erasure → chaos → div  +23% (fills
   880/1.6k/2.3M)` plus per-leg rates on a second line. Footer: "estimates from last
   hour's executed rates — you must post & get filled; gold fee not included."
