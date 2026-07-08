@@ -187,6 +187,9 @@ def test_price_section_rows_order_age_and_title():
     body = e.description
     assert body.index("Divine Orb") < body.index("Chaos Orb")     # newest first
     assert "-8.2%" in body and "41.2c" in body and "<t:5000:R>" in body
+    ex = render_price_section([_row("Divine Orb", -8.2, 5000)], "drops",
+                              now_ts=6000, window_h=6, mode="exalt")
+    assert "340ex" in ex.description                              # display-mode aware
 
 
 def test_price_section_caps_at_20_with_more_line_and_overflow_footer():
@@ -194,7 +197,7 @@ def test_price_section_caps_at_20_with_more_line_and_overflow_footer():
     e = render_price_section(rows, "drops", now_ts=9000, window_h=6, overflow=7)
     assert e.description.count("\n") <= 21
     assert "+5 more in window" in e.description
-    assert "7 suppressed by top-K cap this poll" in (e.footer.text or "")
+    assert "7 suppressed by top-K cap <t:9000:R>" in (e.footer.text or "")
     assert len(e.description) <= 4096                             # discord desc cap
 
 
@@ -265,8 +268,11 @@ def fmt_fills(n: int) -> str:
 
 
 def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int,
-                         overflow: int = 0) -> discord.Embed:
-    lines = [f"**{r['name']}**  {r['pct_move']:+.1f}% · {r['price_chaos']:.4g}c · "
+                         overflow: int = 0, mode: str = "chaos") -> discord.Embed:
+    def price(r):
+        return (f"{r['price_exalt']:.4g}ex" if mode == "exalt"
+                else f"{r['price_chaos']:.4g}c")
+    lines = [f"**{r['name']}**  {r['pct_move']:+.1f}% · {price(r)} · "
              f"<t:{r['src_ts']}:R>" for r in rows[:_MAX_ROWS]]
     if len(rows) > _MAX_ROWS:
         lines.append(f"+{len(rows) - _MAX_ROWS} more in window")
@@ -274,7 +280,7 @@ def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int
                       description="\n".join(lines) or f"nothing in the last {window_h}h")
     footer = f"last {window_h}h · updated <t:{now_ts}:R>"
     if overflow:
-        footer = f"{overflow} suppressed by top-K cap this poll · " + footer
+        footer = f"{overflow} suppressed by top-K cap <t:{now_ts}:R> · " + footer
     e.set_footer(text=footer)
     return e
 
@@ -299,12 +305,15 @@ def render_arb_section(routes, anchor_dev: float, league: str, scanned_ts: int,
 
 
 def render_status(s: dict) -> discord.Embed:
+    fired = f" · {s['fired']} alert(s) fired" if s.get("fired") is not None else ""
     lines = [
-        f"last poll <t:{s['last_poll_ts']}:R> · {s['fired']} alert(s) fired",
+        f"last poll <t:{s['last_poll_ts']}:R>{fired}",
         f"league **{s['league']}** · breaker {s['breaker']} · "
         f"arb failures {s['arb_failures']}",
         f"dashboard window {s['window_h']}h",
     ]
+    if s.get("arb_scanned_ts"):
+        lines.insert(1, f"arb scanned <t:{s['arb_scanned_ts']}:R>")
     if s.get("last_health"):
         ts, msg = s["last_health"]
         lines.append(f"⚠️ last health event <t:{ts}:R>: {msg}")
@@ -471,9 +480,15 @@ class Dashboard:
     """Owns the four anchor messages: edit in place, recreate on loss."""
 
     def __init__(self, bot, store, fallback_channel_id: int | None):
+        # bot may be None at construction (main.py builds Dashboard before the bot);
+        # attach_bot() MUST be called before any update — synchronously, no await
+        # between build_bot returning and attach_bot.
         self._bot, self._store, self._fallback = bot, store, fallback_channel_id
         self._lock = asyncio.Lock()
         self.pin_warning = False
+
+    def attach_bot(self, bot) -> None:
+        self._bot = bot
 
     async def _channel(self):
         v = await self._store.get_setting("alert_channel_id")
@@ -499,6 +514,7 @@ class Dashboard:
             msg = await channel.send(embed=embed)
             try:
                 await msg.pin()
+                self.pin_warning = False          # clears once pinning works again
             except discord.Forbidden:
                 self.pin_warning = True
                 log.warning("can't pin dashboard message in #%s", channel.id)
@@ -654,8 +670,21 @@ async def test_run_arb_scan_reports_every_completed_scan_with_new_keys():
     assert sent[0]["arb"]["routes"]                               # full gated list
 ```
 
-(`test_run_arb_scan_force_reports_without_alerting_or_mutating` keeps its assertions —
-forced runs still send nothing.)
+`test_run_arb_scan_force_reports_without_alerting_or_mutating` must be REWRITTEN —
+its final `assert sent == []` breaks under always-report. New version (forced run
+sends nothing AND leaves policy untouched, proven by the follow-up scan's new_keys):
+
+```python
+async def test_run_arb_scan_force_reports_without_alerting_or_mutating():
+    sent = []
+    async def notify(payload): sent.append(payload)
+    store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
+    scout, policy = FakeScout(), AlertPolicy()
+    routes, dev, league = await run_arb_scan(store, scout, policy, notify, force=True)
+    assert routes and sent == []                    # forced: reports, never notifies
+    await run_arb_scan(store, scout, policy, notify)
+    assert sent and sent[0]["arb"]["new_keys"] == set()   # policy saw epoch 1000 as ITS first
+```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -678,6 +707,11 @@ class Dispatcher:
 
     def __init__(self, dashboard: Dashboard, store, now_fn=time.time):
         self._dash, self._store, self._now = dashboard, store, now_fn
+        self._mode = "exalt"            # last digest's display mode; sticky
+        self._arb_scanned_ts: int | None = None
+
+    async def move_to(self, channel_id: int) -> None:
+        await self._dash.move_to(channel_id)
 
     async def _window_h(self) -> int:
         v = await self._store.get_setting("dash_window_hours")
@@ -689,7 +723,8 @@ class Dispatcher:
         rows = await self._store.recent_fired_alerts(
             _SECTION_CLS[section], since_ts=now - window_h * 3600)
         await self._dash.update(section, render_price_section(
-            rows, section, now_ts=now, window_h=window_h, overflow=overflow))
+            rows, section, now_ts=now, window_h=window_h, overflow=overflow,
+            mode=self._mode))
 
     async def refresh_status(self, **overrides) -> None:
         now = int(self._now())
@@ -697,28 +732,36 @@ class Dispatcher:
         raw = await self._store.get_setting("last_health")
         if raw:
             ts, _, msg = raw.partition(":")
-            last_health = (int(ts), msg)
-        s = {"last_poll_ts": now, "fired": 0,
+            if int(ts) >= now - 86400:              # spec: last 24h only
+                last_health = (int(ts), msg)
+        # default last_poll_ts from the persisted poll timestamp so an arb-triggered
+        # refresh can't mask a dead poll pipeline (a stale value IS the alarm)
+        stored_poll = await self._store.get_setting("last_poll_ts")
+        s = {"last_poll_ts": int(stored_poll) if stored_poll else 0, "fired": None,
              "league": await self._store.get_active_league() or "?",
              "breaker": "ok", "arb_failures": 0,
+             "arb_scanned_ts": self._arb_scanned_ts,
              "last_health": last_health, "window_h": await self._window_h(),
              "pin_warning": self._dash.pin_warning}
         s.update(overrides)
         await self._dash.update("status", render_status(s))
 
     async def handle(self, payload) -> None:
-        if not isinstance(payload, dict):
-            payload = {"digest": [payload], "kind": "drops"}       # legacy single event
+        if not isinstance(payload, dict):                          # legacy single event
+            kind = "jumps" if getattr(payload, "cls", "") == "JUMP" else "drops"
+            payload = {"digest": [payload], "kind": kind}
         if "digest" in payload:
+            self._mode = payload.get("mode", self._mode)
             await self._render_price(_KIND_TO_SECTION.get(payload.get("kind"), "drops"))
         elif "overflow" in payload:
             for section in ("drops", "increases"):
                 await self._render_price(section, overflow=int(payload["overflow"]))
         elif "arb" in payload:
             a = payload["arb"]
+            self._arb_scanned_ts = a.get("epoch_ts") or int(self._now())
             await self._dash.update("arb", render_arb_section(
                 a["routes"], a["anchor_dev"], a["league"],
-                a.get("epoch_ts") or int(self._now()), set(a.get("new_keys") or ())))
+                self._arb_scanned_ts, set(a.get("new_keys") or ())))
         elif "health" in payload:
             await self._store.set_setting("last_health",
                                           f"{int(self._now())}:{payload['health']}")
@@ -815,11 +858,13 @@ Module level: `def _valid_window_hours(v: int) -> bool: return 1 <= v <= 48`
 
 ```python
     async def setchannel_cmd(interaction: discord.Interaction):
+        # re-anchoring makes ~12 REST calls — ack first (3s limit), then follow up
+        await interaction.response.defer()
         msg = await set_alert_channel_logic(store, interaction.channel_id)
         if dashboard is not None:
-            await dashboard.move_to(interaction.channel_id)
+            await dashboard.move_to(interaction.channel_id)   # Dispatcher.move_to delegate
             await dashboard.refresh_all()
-        await interaction.response.send_message(msg)
+        await interaction.followup.send(msg)
 ```
 
 `Dashboard.refresh_all` is new — add to `poe2bot/dashboard.py` `Dispatcher`? No: it
@@ -869,23 +914,29 @@ imports of `to_embed/to_digest_embed/overflow_line/to_arb_embed` if now unused;
                     filter_client=filter_client, scout_client=client,
                     arb_now=lambda: run_arb(force=True), scheduler=scheduler,
                     dashboard=dispatcher)
-    dash._bot = bot        # Dashboard needs the constructed bot for get_channel
+    dash.attach_bot(bot)   # synchronously, immediately after build_bot — no await between
 ```
 
 (`notify` is now assigned BEFORE build_bot — the `run_poll` closure still resolves it
 at call time; nothing else changes. Delete the old `notify = build_notifier(...)` line.)
 
-`poll_job` and the on_ready startup poll gain a status refresh:
+The status refresh lives INSIDE `run_poll` so all three poll paths (scheduled job,
+on_ready startup poll, `/pollnow`) are covered by one mechanism:
 
 ```python
-    async def poll_job():
-        n = await run_poll()
-        await dispatcher.refresh_status(fired=n, breaker=("open" if breaker.is_open else "ok"),
-                                        arb_failures=arb_failures)
-        await ping_dead_man(session, settings.dead_man_url)
+    async def run_poll() -> int:
+        async with poll_lock:
+            n = await poll_once(store, client, cfg, int(time.time()), breaker, notify)
+        await dispatcher.refresh_status(
+            fired=n, last_poll_ts=int(time.time()),
+            breaker=("open" if breaker.is_open else "ok"), arb_failures=arb_failures)
+        return n
 ```
 
-(`CircuitBreaker.is_open` is the existing public property — `poe2bot/health.py:12`.)
+(`CircuitBreaker.is_open` is the existing public property — `poe2bot/health.py:12`.
+`arb_failures` must therefore be declared before `run_poll`; `poll_job` shrinks to
+`await run_poll()` + dead-man ping. Also persist the poll ts if scheduler.py doesn't
+already: it does — `set_setting("last_poll_ts", ...)` at scheduler.py:114.)
 
 `arb_job` additionally refreshes Status after each run (spec: Status updates on every
 poll AND every arb scan), keeping its existing health-notify failure path:
@@ -914,8 +965,13 @@ set the channel with `/setchannel`, tune the rolling window with `/dashboard`.
 - [ ] **Step 5: Full suite**
 
 Run: `.venv/bin/python -m pytest -q`
-Expected: all PASS. Note: `tests/` may reference `build_notifier` — update any such
-test to target `Dispatcher` equivalents rather than deleting coverage.
+Expected: all PASS. Known caller to update: `tests/test_alerts.py:68`
+`test_notifier_routes_digests_and_overflow` imports `build_notifier` — REWRITE it
+against `Dispatcher` (digest payload routes to the right section, overflow touches
+both price sections) using the fakes from `tests/test_dashboard_dispatch.py`, then
+delete `build_notifier` from main.py along with any now-unused imports
+(`to_digest_embed`/`overflow_line`/`to_embed` if nothing else uses them;
+`to_arb_embed` stays — `/arb-now` uses it).
 
 - [ ] **Step 6: Smoke (offline)**
 
