@@ -72,9 +72,13 @@ async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
     pairs = await scout.get_exchange_pairs(league)
     cfg = await load_engine_config(store)
     routes, anchor_dev = find_routes(build_market(pairs), cfg)
-    names = await store.item_names(league)
     if force:
         return routes, anchor_dev, league
+    try:
+        names = await store.item_names(league)
+    except Exception as e:
+        log.warning("item_names failed: %s", e)
+        names = {}
     to_alert = policy.update(epoch, routes)
     await notify({"arb": {"routes": routes, "new_keys": {r.key for r in to_alert},
                           "anchor_dev": anchor_dev, "league": league,
