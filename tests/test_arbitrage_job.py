@@ -63,19 +63,21 @@ class FakeScout:
     async def get_exchange_pairs(self, league): return PAIRS_JSON
 
 
-async def test_run_arb_scan_alerts_after_persistence_and_dedups_epoch():
+async def test_run_arb_scan_reports_every_completed_scan_with_new_keys():
     sent = []
     async def notify(payload): sent.append(payload)
     store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
     scout, policy = FakeScout(), AlertPolicy()
-    await run_arb_scan(store, scout, policy, notify)         # epoch 1000: hold (persistence)
-    assert sent == []
-    await run_arb_scan(store, scout, policy, notify)         # same epoch: skipped
+    routes, dev, league = await run_arb_scan(store, scout, policy, notify)
+    assert routes and sent, "completed scan always reports"       # epoch 1000, no NEW yet
+    assert sent[0]["arb"]["new_keys"] == set()                    # persistence holds
+    sent.clear()
+    await run_arb_scan(store, scout, policy, notify)              # same epoch: skipped
     assert sent == []
     scout.epoch = 2000
-    routes, dev, league = await run_arb_scan(store, scout, policy, notify)
-    assert sent and "arb" in sent[0]                         # second epoch: alert
-    assert league == "TestLeague" and routes
+    await run_arb_scan(store, scout, policy, notify)
+    assert sent and sent[0]["arb"]["new_keys"]                    # 2nd epoch: marked new
+    assert sent[0]["arb"]["routes"]                               # full gated list
 
 
 async def test_run_arb_scan_force_reports_without_alerting_or_mutating():
@@ -84,6 +86,6 @@ async def test_run_arb_scan_force_reports_without_alerting_or_mutating():
     store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
     scout, policy = FakeScout(), AlertPolicy()
     routes, dev, league = await run_arb_scan(store, scout, policy, notify, force=True)
-    assert routes and sent == []                             # reports, never notifies
-    await run_arb_scan(store, scout, policy, notify)         # policy state untouched:
-    assert sent == []                                        # still 1st persistence epoch
+    assert routes and sent == []                    # forced: reports, never notifies
+    await run_arb_scan(store, scout, policy, notify)
+    assert sent and sent[0]["arb"]["new_keys"] == set()   # policy saw epoch 1000 as ITS first

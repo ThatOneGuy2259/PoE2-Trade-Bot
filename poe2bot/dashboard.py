@@ -5,6 +5,7 @@ dispatch live in the classes below (Tasks 3-4 append them).
 """
 from __future__ import annotations
 import discord
+import time
 
 SECTIONS = ("drops", "increases", "arb", "status")
 _PRICE_TITLES = {"drops": "📉 Drops", "increases": "📈 Increases"}
@@ -141,3 +142,75 @@ class Dashboard:
                     except discord.HTTPException:
                         pass
                 await self._store.set_setting(key, "")
+
+
+_KIND_TO_SECTION = {"drops": "drops", "crashes": "drops", "jumps": "increases"}
+_SECTION_CLS = {"drops": ("CRASH", "DEMAND_COLLAPSE"), "increases": ("JUMP",)}
+
+
+class Dispatcher:
+    """notify() replacement: routes scheduler/arb payloads onto dashboard sections."""
+
+    def __init__(self, dashboard: Dashboard, store, now_fn=time.time):
+        self._dash, self._store, self._now = dashboard, store, now_fn
+        self._mode = "exalt"            # last digest's display mode; sticky
+        self._arb_scanned_ts: int | None = None
+
+    async def move_to(self, channel_id: int) -> None:
+        await self._dash.move_to(channel_id)
+
+    async def _window_h(self) -> int:
+        v = await self._store.get_setting("dash_window_hours")
+        return int(v) if v else 6
+
+    async def _render_price(self, section: str, overflow: int = 0) -> None:
+        now = int(self._now())
+        window_h = await self._window_h()
+        rows = await self._store.recent_fired_alerts(
+            _SECTION_CLS[section], since_ts=now - window_h * 3600)
+        await self._dash.update(section, render_price_section(
+            rows, section, now_ts=now, window_h=window_h, overflow=overflow,
+            mode=self._mode))
+
+    async def refresh_status(self, **overrides) -> None:
+        now = int(self._now())
+        last_health = None
+        raw = await self._store.get_setting("last_health")
+        if raw:
+            ts, _, msg = raw.partition(":")
+            if int(ts) >= now - 86400:              # spec: last 24h only
+                last_health = (int(ts), msg)
+        # default last_poll_ts from the persisted poll timestamp so an arb-triggered
+        # refresh can't mask a dead poll pipeline (a stale value IS the alarm)
+        stored_poll = await self._store.get_setting("last_poll_ts")
+        s = {"last_poll_ts": int(stored_poll) if stored_poll else 0, "fired": None,
+             "league": await self._store.get_active_league() or "?",
+             "breaker": "ok", "arb_failures": 0,
+             "arb_scanned_ts": self._arb_scanned_ts,
+             "last_health": last_health, "window_h": await self._window_h(),
+             "pin_warning": self._dash.pin_warning}
+        s.update(overrides)
+        await self._dash.update("status", render_status(s))
+
+    async def handle(self, payload) -> None:
+        if not isinstance(payload, dict):                          # legacy single event
+            kind = "jumps" if getattr(payload, "cls", "") == "JUMP" else "drops"
+            payload = {"digest": [payload], "kind": kind}
+        if "digest" in payload:
+            self._mode = payload.get("mode", self._mode)
+            await self._render_price(_KIND_TO_SECTION.get(payload.get("kind"), "drops"))
+        elif "overflow" in payload:
+            for section in ("drops", "increases"):
+                await self._render_price(section, overflow=int(payload["overflow"]))
+        elif "arb" in payload:
+            a = payload["arb"]
+            self._arb_scanned_ts = a.get("epoch_ts") or int(self._now())
+            await self._dash.update("arb", render_arb_section(
+                a["routes"], a["anchor_dev"], a["league"],
+                self._arb_scanned_ts, set(a.get("new_keys") or ())))
+        elif "health" in payload:
+            await self._store.set_setting("last_health",
+                                          f"{int(self._now())}:{payload['health']}")
+            await self.refresh_status()
+        elif "status" in payload:
+            await self.refresh_status(**payload["status"])

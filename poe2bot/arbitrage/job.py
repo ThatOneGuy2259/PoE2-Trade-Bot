@@ -55,8 +55,8 @@ class ArbScanError(Exception):
 async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
                        force: bool = False):
     """One scan. Scheduled runs (force=False) go through the damping policy and
-    notify; /arb-now (force=True) reports the current gated routes without touching
-    policy state or the alert channel. Returns (routes, anchor_dev_pct, league)."""
+    notify on every completed scan; /arb-now (force=True) reports the current gated
+    routes without touching policy state or the alert channel. Returns (routes, anchor_dev_pct, league)."""
     league = await store.get_active_league() or await scout.get_current_league()
     if not league:
         raise ArbScanError("no league resolved — set one with /setleague")
@@ -72,7 +72,7 @@ async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
     if force:
         return routes, anchor_dev, league
     to_alert = policy.update(epoch, routes)
-    if to_alert:
-        await notify({"arb": {"routes": to_alert, "anchor_dev": anchor_dev,
-                              "league": league}})
-    return to_alert, anchor_dev, league
+    await notify({"arb": {"routes": routes, "new_keys": {r.key for r in to_alert},
+                          "anchor_dev": anchor_dev, "league": league,
+                          "epoch_ts": epoch}})
+    return routes, anchor_dev, league
