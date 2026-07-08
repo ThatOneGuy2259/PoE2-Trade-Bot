@@ -86,8 +86,11 @@ async def test_record_alert_persists_wfs(tmp_path):
     await store.close()
 
 
-def _obs(item_id="divine", name="Divine Orb", ts=100, base_type=None, price=340.0,
-         category="currency", is_pair=True):
+def _bt_obs(item_id="divine", name="Divine Orb", ts=100, base_type=None, price=340.0,
+            category="currency", is_pair=True):
+    # NOTE: tests/test_store.py already defines `_obs` (different signature) —
+    # this helper MUST keep the distinct name or it shadows it and breaks
+    # test_insert_dedup / test_windows_ordered.
     from poe2bot.models import Observation, LiquidityTier
     return Observation(item_id=item_id, league_id="L", src_ts=ts, wall_ts=ts,
                        name=name, category=category, is_currency_pair=is_pair,
@@ -98,11 +101,11 @@ def _obs(item_id="divine", name="Divine Orb", ts=100, base_type=None, price=340.
 
 async def test_obs_base_type_roundtrip_and_latest_prices(tmp_path):
     store = await Store.open(str(tmp_path / "t.db"))
-    await store.insert_observation(_obs(ts=100, price=300.0))
-    await store.insert_observation(_obs(ts=200, price=340.0))          # newer wins
-    await store.insert_observation(_obs(item_id="unique-22", name="Headhunter",
-                                        ts=200, base_type="Heavy Belt", price=7000.0,
-                                        category="accessory", is_pair=False))
+    await store.insert_observation(_bt_obs(ts=100, price=300.0))
+    await store.insert_observation(_bt_obs(ts=200, price=340.0))       # newer wins
+    await store.insert_observation(_bt_obs(item_id="unique-22", name="Headhunter",
+                                           ts=200, base_type="Heavy Belt", price=7000.0,
+                                           category="accessory", is_pair=False))
     rows = await store.latest_prices("L")
     by_id = {r["item_id"]: r for r in rows}
     assert by_id["divine"]["price_exalt"] == 340.0 and by_id["divine"]["src_ts"] == 200
@@ -355,8 +358,8 @@ async def test_topk_ranks_by_wfs_not_raw_severity(tmp_path):
 floor; if a default gate suppresses one under the PRE-fix code, tune the numbers
 until `overflow == 1` holds — that assertion is the guard against a vacuous pass.)
 Also update the existing ordering assertion `kept[0].severity >= kept[1].severity`
-in `test_fast_path_fires_immediately_and_topk_caps` (tests/test_engine.py:154) to
-compare `wfs` instead.
+in `test_fast_path_fires_immediately_and_topk_caps` (tests/test_engine.py:153) to
+compare `wfs` instead (there it coincides with severity ordering — safe swap).
 
 - [ ] **Step 2: Verify fail** (`cheapvol` kept under severity ordering).
 
@@ -521,7 +524,8 @@ tests stay valid, and the dispatch FakeStore's ROW likewise.)
 
 - [ ] **Step 3: Implement** — `render_price_section` row builder: after the price
 segment append `" ⚠"` when `r.get("liq_tier") == 0`; append `f" · wfs {r['wfs']:.1f}"`
-when `r.get("wfs") is not None`. `render_arb_section(routes, anchor_dev, league,
+when `r.get("wfs")` is truthy (demand events persist wfs=0.0 — meaningless, skip it;
+the Step-1 test's `wfs=None` row already covers the absent case). `render_arb_section(routes, anchor_dev, league,
 scanned_ts, new_keys, names=None)`: path built from `n(c) = (names or {}).get(c, c)`;
 per-leg detail line keeps raw ids. `Dispatcher.handle` arb branch passes
 `names=a.get("names")`.
@@ -704,11 +708,23 @@ def test_arb_now_has_permission_gate():
     assert "default_permissions" in arb_now_block
 ```
 
+Add the item-14 behavior guard in the same style (all three old attach sites must
+die — including the PriceFetchError fallback path at bot.py:594, easy to miss):
+
+```python
+def test_meme_commands_no_longer_attach_sounds():
+    src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
+    assert src.count("sounds_zip_bytes(") == 1        # only inside filter_sounds_cmd
+    assert "run /filter-sounds" in src                # the 🔊 hint line exists
+```
+
 (Source-text assertions are blunt but honest here — command decorators aren't
-introspectable without a gateway. Keep them.) Also UPDATE any existing test
-referencing `set_health_channel_logic` or health_channel display in `status_text`
-(grep first; `tests/test_bot_commands.py` has `status_text` expectations —
-adjust to the removed line).
+introspectable without a gateway. Keep them.) REQUIRED existing-test updates, exact:
+in `tests/test_bot_commands.py` remove `set_health_channel_logic` from the module
+import at line ~6 and DELETE `test_set_health_channel_persists` (lines ~26–30) —
+otherwise the whole module fails collection. `test_status_shows_channel` survives
+(asserts only "Alert channel"). `resolve_channel_id` stays (alert channel still
+uses it).
 
 - [ ] **Step 2: Verify failures.**
 
@@ -760,7 +776,9 @@ current command list (`/setchannel /setleague /pollnow /status /price /leagues
 against `grep 'tree.command(name=' poe2bot/bot.py` and use exactly what exists);
 describe the four-message pinned dashboard (first-run `/dashboard` tip; edits in
 place; stale Status timestamp = alarm); add `DEAD_MAN_URL` to the env table; remove
-`/sethealthchannel` references. README: drop `/sethealthchannel` if mentioned;
+`/sethealthchannel` references; add a backup note that the DB now runs WAL mode —
+back up all three files (`poe2bot.db`, `-wal`, `-shm`) or run
+`sqlite3 poe2bot.db "PRAGMA wal_checkpoint(TRUNCATE)"` first. README: drop `/sethealthchannel` if mentioned;
 mention `/filter-sounds`.
 
 - [ ] **Step 2: Full suite** — `.venv/bin/python -m pytest -q` all PASS.
