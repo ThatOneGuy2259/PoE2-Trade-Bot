@@ -1,0 +1,234 @@
+"""Persistent dashboard: four pinned, edited-in-place section embeds.
+
+Renderers here are pure (data in, Embed out). Anchor management and payload
+dispatch live in the classes below (Tasks 3-4 append them).
+"""
+from __future__ import annotations
+import discord
+import time
+
+SECTIONS = ("drops", "increases", "arb", "status")
+_PRICE_TITLES = {"drops": "📉 Drops", "increases": "📈 Increases"}
+_MAX_ROWS = 20
+
+
+def fmt_fills(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n/1_000_000:.1f}M"
+    return f"{n/1000:.1f}k" if n >= 1000 else str(n)
+
+
+def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int,
+                         overflow: int = 0, mode: str = "chaos") -> discord.Embed:
+    def price(r):
+        p = r["price_exalt"] if mode == "exalt" else r["price_chaos"]
+        if p is None:
+            return "?"
+        return f"{p:.4g}ex" if mode == "exalt" else f"{p:.4g}c"
+    def pct(r):
+        p = r["pct_move"]
+        text = f"{p:+.1f}%" if p is not None else "?%"
+        if r.get("cls") == "DEMAND_COLLAPSE":
+            text += " vol"
+        return text
+    lines = [f"**{r['name'] or r['item_id']}**  {pct(r)} · {price(r)} · "
+             f"<t:{r['src_ts']}:R>" for r in rows[:_MAX_ROWS]]
+    if len(rows) > _MAX_ROWS:
+        lines.append(f"+{len(rows) - _MAX_ROWS} more in window")
+    e = discord.Embed(title=_PRICE_TITLES[kind],
+                      description=("\n".join(lines) or f"nothing in the last {window_h}h")[:4096])
+    footer = f"last {window_h}h · updated <t:{now_ts}:R>"
+    if overflow:
+        footer = f"{overflow} suppressed by top-K cap <t:{now_ts}:R> · " + footer
+    e.set_footer(text=footer)
+    return e
+
+
+def render_arb_section(routes, anchor_dev: float, league: str, scanned_ts: int,
+                       new_keys: set) -> discord.Embed:
+    lines = []
+    for r in routes[:5]:
+        path = " → ".join([r.legs[0].frm] + [l.to for l in r.legs])
+        mark = "🆕 " if r.key in new_keys else ""
+        lines.append(f"{mark}**{path}  {r.profit_pct:+.1f}%**")
+        lines.append("  " + " · ".join(
+            f"{l.frm}→{l.to} @{l.rate:.4g} ({fmt_fills(l.fills)} fills)" for l in r.legs))
+    if not lines:
+        lines = [f"no routes ≥ gate · model noise ±{anchor_dev:.1f}% · scanned <t:{scanned_ts}:R>"]
+    else:
+        lines.append(f"scanned <t:{scanned_ts}:R>")
+    e = discord.Embed(title="💱 Arbitrage", description="\n".join(lines)[:4096])
+    e.set_footer(text=(f"league {league} · model noise ±{anchor_dev:.1f}% · estimates from "
+                       f"executed rates — you must post & get filled; gold fee not included"))
+    return e
+
+
+def render_status(s: dict) -> discord.Embed:
+    fired = f" · {s['fired']} alert(s) fired" if s.get("fired") is not None else ""
+    lines = [
+        f"last poll <t:{s['last_poll_ts']}:R>{fired}",
+        f"league **{s['league']}** · breaker {s['breaker']} · "
+        f"arb failures {s['arb_failures']}",
+        f"dashboard window {s['window_h']}h",
+    ]
+    if s.get("arb_scanned_ts"):
+        lines.insert(1, f"arb scanned <t:{s['arb_scanned_ts']}:R>")
+    if s.get("last_health"):
+        ts, msg = s["last_health"]
+        lines.append(f"⚠️ last health event <t:{ts}:R>: {msg}")
+    if s.get("pin_warning"):
+        lines.append("📌 couldn't pin dashboard messages (need Manage Messages)")
+    e = discord.Embed(title="🩺 Status", description="\n".join(lines))
+    return e
+
+
+import asyncio
+import logging
+
+log = logging.getLogger("poe2bot.dashboard")
+
+
+class Dashboard:
+    """Owns the four anchor messages: edit in place, recreate on loss."""
+
+    def __init__(self, bot, store, fallback_channel_id: int | None):
+        # bot may be None at construction (main.py builds Dashboard before the bot);
+        # attach_bot() MUST be called before any update — synchronously, no await
+        # between build_bot returning and attach_bot.
+        self._bot, self._store, self._fallback = bot, store, fallback_channel_id
+        self._lock = asyncio.Lock()
+        self.pin_warning = False
+
+    def attach_bot(self, bot) -> None:
+        self._bot = bot
+
+    async def _channel(self):
+        v = await self._store.get_setting("alert_channel_id")
+        cid = int(v) if v else self._fallback
+        return self._bot.get_channel(cid) if cid else None
+
+    async def update(self, section: str, embed) -> None:
+        async with self._lock:
+            channel = await self._channel()
+            if channel is None:
+                return
+            key = f"dash_msg_{section}"
+            anchor = await self._store.get_setting(key)
+            if anchor:
+                ch_id, _, msg_id = anchor.partition(":")
+                if int(ch_id) == channel.id:
+                    try:
+                        msg = await channel.fetch_message(int(msg_id))
+                        await msg.edit(embed=embed)
+                        return
+                    except discord.NotFound:
+                        pass                      # deleted -> recreate below
+            msg = await channel.send(embed=embed)
+            try:
+                await msg.pin()
+                self.pin_warning = False          # clears once pinning works again
+            except discord.Forbidden:
+                self.pin_warning = True
+                log.warning("can't pin dashboard message in #%s", channel.id)
+            await self._store.set_setting(key, f"{channel.id}:{msg.id}")
+
+    async def move_to(self, channel_id: int) -> None:
+        """Best-effort cleanup of old anchors; new ones appear on next update."""
+        async with self._lock:
+            for section in SECTIONS:
+                key = f"dash_msg_{section}"
+                anchor = await self._store.get_setting(key)
+                if not anchor:
+                    continue
+                ch_id, _, msg_id = anchor.partition(":")
+                ch = self._bot.get_channel(int(ch_id))
+                if ch is not None:
+                    try:
+                        msg = await ch.fetch_message(int(msg_id))
+                        await msg.unpin()
+                        await msg.delete()
+                    except discord.HTTPException:
+                        pass
+                await self._store.set_setting(key, "")
+
+
+_KIND_TO_SECTION = {"drops": "drops", "crashes": "drops", "jumps": "increases"}
+_SECTION_CLS = {"drops": ("CRASH", "DEMAND_COLLAPSE"), "increases": ("JUMP",)}
+
+
+class Dispatcher:
+    """notify() replacement: routes scheduler/arb payloads onto dashboard sections."""
+
+    def __init__(self, dashboard: Dashboard, store, now_fn=time.time):
+        self._dash, self._store, self._now = dashboard, store, now_fn
+        self._mode = "exalt"            # last digest's display mode; sticky
+        self._arb_scanned_ts: int | None = None
+
+    async def move_to(self, channel_id: int) -> None:
+        await self._dash.move_to(channel_id)
+
+    async def _window_h(self) -> int:
+        v = await self._store.get_setting("dash_window_hours")
+        return int(v) if v else 6
+
+    async def _render_price(self, section: str, overflow: int = 0) -> None:
+        now = int(self._now())
+        window_h = await self._window_h()
+        rows = await self._store.recent_fired_alerts(
+            _SECTION_CLS[section], since_ts=now - window_h * 3600)
+        await self._dash.update(section, render_price_section(
+            rows, section, now_ts=now, window_h=window_h, overflow=overflow,
+            mode=self._mode))
+
+    async def refresh_all(self) -> None:
+        await self._render_price("drops")
+        await self._render_price("increases")
+        await self.refresh_status()
+        # arb section refreshes on its next scan; render a placeholder only if absent
+        if not await self._store.get_setting("dash_msg_arb"):
+            await self._dash.update("arb", render_arb_section(
+                [], 0.0, await self._store.get_active_league() or "?",
+                int(self._now()), set()))
+
+    async def refresh_status(self, **overrides) -> None:
+        now = int(self._now())
+        last_health = None
+        raw = await self._store.get_setting("last_health")
+        if raw:
+            ts, _, msg = raw.partition(":")
+            if int(ts) >= now - 86400:              # spec: last 24h only
+                last_health = (int(ts), msg)
+        # default last_poll_ts from the persisted poll timestamp so an arb-triggered
+        # refresh can't mask a dead poll pipeline (a stale value IS the alarm)
+        stored_poll = await self._store.get_setting("last_poll_ts")
+        s = {"last_poll_ts": int(stored_poll) if stored_poll else 0, "fired": None,
+             "league": await self._store.get_active_league() or "?",
+             "breaker": "ok", "arb_failures": 0,
+             "arb_scanned_ts": self._arb_scanned_ts,
+             "last_health": last_health, "window_h": await self._window_h(),
+             "pin_warning": self._dash.pin_warning}
+        s.update(overrides)
+        await self._dash.update("status", render_status(s))
+
+    async def handle(self, payload) -> None:
+        if not isinstance(payload, dict):                          # legacy single event
+            kind = "jumps" if getattr(payload, "cls", "") == "JUMP" else "drops"
+            payload = {"digest": [payload], "kind": kind}
+        if "digest" in payload:
+            self._mode = payload.get("mode", self._mode)
+            await self._render_price(_KIND_TO_SECTION.get(payload.get("kind"), "drops"))
+        elif "overflow" in payload:
+            for section in ("drops", "increases"):
+                await self._render_price(section, overflow=int(payload["overflow"]))
+        elif "arb" in payload:
+            a = payload["arb"]
+            self._arb_scanned_ts = a.get("epoch_ts") or int(self._now())
+            await self._dash.update("arb", render_arb_section(
+                a["routes"], a["anchor_dev"], a["league"],
+                self._arb_scanned_ts, set(a.get("new_keys") or ())))
+        elif "health" in payload:
+            await self._store.set_setting("last_health",
+                                          f"{int(self._now())}:{payload['health']}")
+            await self.refresh_status()
+        elif "status" in payload:
+            await self.refresh_status(**payload["status"])

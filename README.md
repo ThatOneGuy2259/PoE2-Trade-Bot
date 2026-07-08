@@ -7,10 +7,14 @@ Polls poe2scout, alerts on price jumps/crashes/demand collapse.
 1. `cp .env.example .env` and fill DISCORD_TOKEN (the alert channel is optional — set it live with `/setchannel`).
 2. `pip install -e ".[dev]" && python -m poe2bot.main`
 3. In Discord: `/setchannel` (in the room you want alerts), `/setleague` (autocompletes live),
-   then `/pollnow` to fetch right away (or wait for the timer). Alerts begin once a baseline accrues.
+   then `/pollnow` to fetch right away (or wait for the timer). Alerts now live in a
+   four-message pinned dashboard (Drops / Increases / Arbitrage / Status) that the bot edits
+   in place — set the channel with `/setchannel`, tune the rolling window with `/dashboard`.
    `/filter-fub-meme` fetches fubgun's uber-strict filter (or any public filter id) and adds the
    Goat alert sounds; `/filter-price-meme` and `/filter-price` additionally un-hide anything worth
-   ≥ 1 chaos (settable), listing what was un-hidden.
+   ≥ 1 chaos (settable), listing what was un-hidden. `/arb-now` and `/arb-config` scan the
+   in-game currency exchange for cross-pair premium routes (estimates from executed rates, not
+   guaranteed fills) and alert on a schedule.
 
 ## Try it without a Discord token
 

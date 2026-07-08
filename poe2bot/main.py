@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, os, sys, time
+import asyncio, logging, os, sys, time
 from collections.abc import Mapping
 import aiohttp
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -7,39 +7,18 @@ from .config import Settings
 from .store import Store
 from .models import LiquidityTier
 from .sources.poe2scout import Poe2ScoutClient
-from .bot import LeagueService, ItemService, build_bot, resolve_channel_id
+from .bot import LeagueService, ItemService, build_bot
 from .lootfilter.client import PoeFilterClient
 from .scheduler import poll_once
 from .detector.engine import DetectConfig
 from .health import CircuitBreaker, ping_dead_man
-from .alerts import to_embed, overflow_line, format_alert_lines, to_digest_embed, format_digest
+from .alerts import format_alert_lines, format_digest
 from .signals import to_currencies
+from .arbitrage.job import DEFAULTS as ARB_DEFAULTS, run_arb_scan
+from .arbitrage.policy import AlertPolicy
+from .dashboard import Dashboard, Dispatcher
 
-
-def build_notifier(bot, store, settings):
-    """Resolve the target channel from the DB at SEND time (so /setchannel takes effect
-    immediately, no restart), falling back to the env defaults."""
-    async def notify(payload):
-        if isinstance(payload, dict) and "health" in payload:
-            hid = await resolve_channel_id(store, "health_channel_id", settings.health_channel_id)
-            aid = await resolve_channel_id(store, "alert_channel_id", settings.alert_channel_id)
-            target = hid or aid
-            ch = bot.get_channel(target) if target else None
-            if ch is not None:
-                await ch.send(f"⚠️ pipeline health: {payload['health']}")
-            return
-        aid = await resolve_channel_id(store, "alert_channel_id", settings.alert_channel_id)
-        channel = bot.get_channel(aid) if aid else None
-        if channel is None:
-            return
-        if isinstance(payload, dict) and "digest" in payload:
-            await channel.send(embed=to_digest_embed(
-                payload["digest"], payload["kind"], payload.get("mode", "exalt")))
-        elif isinstance(payload, dict) and "overflow" in payload:
-            await channel.send(overflow_line(payload["overflow"]))
-        else:
-            await channel.send(embed=to_embed(payload))   # legacy single-event (kept for compat)
-    return notify
+log = logging.getLogger("poe2bot.main")
 
 
 async def amain(env: Mapping[str, str]) -> None:
@@ -59,15 +38,47 @@ async def amain(env: Mapping[str, str]) -> None:
     # poll) so two can't interleave their read-modify-write over the shared SQLite connection.
     poll_lock = asyncio.Lock()
 
+    scheduler = AsyncIOScheduler()
+
+    arb_policy = AlertPolicy()
+
+    # Declared before run_poll/arb_job since both reference it (arb_job mutates it via
+    # nonlocal; run_poll reads it for the post-poll Status refresh).
+    arb_failures = 0
+
+    dash = Dashboard(None, store, settings.alert_channel_id)   # bot set just after build_bot
+    dispatcher = Dispatcher(dash, store)
+    notify = dispatcher.handle
+
     async def run_poll() -> int:
         async with poll_lock:
-            return await poll_once(store, client, cfg, int(time.time()), breaker, notify)
+            n = await poll_once(store, client, cfg, int(time.time()), breaker, notify)
+        await dispatcher.refresh_status(
+            fired=n, last_poll_ts=int(time.time()),
+            breaker=("open" if breaker.is_open else "ok"), arb_failures=arb_failures)
+        return n
+
+    async def run_arb(force: bool = False):
+        return await run_arb_scan(store, client, arb_policy, notify, force=force)
+
+    async def arb_job():
+        nonlocal arb_failures
+        try:
+            await run_arb()
+            arb_failures = 0
+        except Exception as e:
+            arb_failures += 1
+            log.warning("arb scan failed (%d consecutive): %s", arb_failures, e)
+            if arb_failures % 3 == 0:   # health channel at every 3rd consecutive failure
+                await notify({"health": f"arb scan failing ({arb_failures} consecutive): {e}"})
+        await dispatcher.refresh_status(breaker=("open" if breaker.is_open else "ok"),
+                                        arb_failures=arb_failures)
 
     bot = build_bot(store, league_service, item_service, settings, run_poll,
-                    filter_client=filter_client, scout_client=client)
-    notify = build_notifier(bot, store, settings)
-
-    scheduler = AsyncIOScheduler()
+                    filter_client=filter_client, scout_client=client,
+                    arb_now=lambda: run_arb(force=True), scheduler=scheduler,
+                    dashboard=dispatcher)
+    dash.attach_bot(bot)   # synchronously, immediately after build_bot — no await between
 
     async def poll_job():
         await run_poll()
@@ -80,6 +91,9 @@ async def amain(env: Mapping[str, str]) -> None:
     # recurring scheduler job is a plain interval — its first run is one interval out.
     scheduler.add_job(poll_job, "interval", minutes=settings.poll_interval_min)
     scheduler.add_job(prune_job, "interval", hours=24)
+    arb_interval = int(await store.get_setting("arb_interval_min")
+                       or ARB_DEFAULTS["arb_interval_min"])
+    scheduler.add_job(arb_job, "interval", minutes=arb_interval, id="arb")
     scheduler.start()
     try:
         await bot.start(settings.discord_token)

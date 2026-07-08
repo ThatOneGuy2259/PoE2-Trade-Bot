@@ -19,6 +19,7 @@ from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_byt
 from .lootfilter.pricing import PriceFetchError, fetch_priced_items
 from .lootfilter.transplant import transplant
 from .lootfilter.unhide import UnhideResult, compose_filter
+from .arbitrage.job import ArbScanError, DEFAULTS as ARB_DEFAULTS, to_arb_embed
 
 log = logging.getLogger(__name__)
 
@@ -268,6 +269,24 @@ def _valid_min_chaos(v: float) -> bool:
     return 0.01 <= v <= 100000
 
 
+_ARB_RANGES = {
+    "interval_min": (5, 360),
+    "min_profit_pct": (1, 500),
+    "min_fills": (10, 100000),
+    "min_notional_ex": (0, 1_000_000),
+    "min_value_ex": (0, 1000),
+}
+
+
+def _valid_arb_value(name: str, v: float) -> bool:
+    lo, hi = _ARB_RANGES[name]
+    return lo <= v <= hi
+
+
+def _valid_window_hours(v: int) -> bool:
+    return 1 <= v <= 48
+
+
 def _chaos_str(c: float) -> str:
     return f"{c:g}c"
 
@@ -325,7 +344,8 @@ def to_price_embed(pf, prices: UnhideResult, sounds, league: str, min_chaos: flo
 
 
 def build_bot(store: Store, league_service: LeagueService, item_service: ItemService,
-              settings, poll_now=None, filter_client=None, scout_client=None) -> commands.Bot:
+              settings, poll_now=None, filter_client=None, scout_client=None,
+              arb_now=None, scheduler=None, dashboard=None) -> commands.Bot:
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -420,8 +440,36 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     @bot.tree.command(name="setchannel", description="Send price/demand alerts to THIS channel")
     @app_commands.default_permissions(manage_guild=True)
     async def setchannel_cmd(interaction: discord.Interaction):
+        # re-anchoring makes ~12 REST calls — ack first (3s limit), then follow up
+        await interaction.response.defer()
         msg = await set_alert_channel_logic(store, interaction.channel_id)
-        await interaction.response.send_message(msg)
+        if dashboard is not None:
+            await dashboard.move_to(interaction.channel_id)   # Dispatcher.move_to delegate
+            await dashboard.refresh_all()
+        await interaction.followup.send(msg)
+
+    @bot.tree.command(name="dashboard",
+                      description="Refresh the dashboard, or set its rolling window")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(window_hours="Price sections show alerts from the last N hours (1–48)")
+    async def dashboard_cmd(interaction: discord.Interaction,
+                            window_hours: int | None = None):
+        if dashboard is None:
+            await interaction.response.send_message(
+                "⚠️ Dashboard isn't wired in this process.", ephemeral=True)
+            return
+        if window_hours is not None and not _valid_window_hours(window_hours):
+            await interaction.response.send_message(
+                "⚠️ window_hours must be 1–48.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if window_hours is not None:
+            await store.set_setting("dash_window_hours", str(window_hours))
+        await dashboard.refresh_all()
+        await interaction.followup.send(
+            f"✅ Dashboard refreshed"
+            + (f" · window set to {window_hours}h" if window_hours is not None else ""),
+            ephemeral=True)
 
     @bot.tree.command(name="sethealthchannel", description="Send pipeline-health messages to THIS channel")
     @app_commands.default_permissions(manage_guild=True)
@@ -571,5 +619,69 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
                                min_chaos: float = 1.0,
                                filter_id: str = DEFAULT_FILTER_ID):
         await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=False)
+
+    @bot.tree.command(name="arb-config",
+                      description="Tune exchange-premium alerts (blank = leave unchanged)")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(interval_min="Scan interval, minutes (5–360)",
+                           min_profit_pct="Min route profit % (1–500)",
+                           min_fills="Min fills per leg (10–100000)",
+                           min_notional_ex="Min per-leg traded value in exalted (0–1000000)",
+                           min_value_ex="Min currency value in exalted (0–1000)")
+    async def arb_config_cmd(interaction: discord.Interaction,
+                             interval_min: int | None = None,
+                             min_profit_pct: float | None = None,
+                             min_fills: int | None = None,
+                             min_notional_ex: float | None = None,
+                             min_value_ex: float | None = None):
+        provided = {k: v for k, v in {
+            "interval_min": interval_min, "min_profit_pct": min_profit_pct,
+            "min_fills": min_fills, "min_notional_ex": min_notional_ex,
+            "min_value_ex": min_value_ex}.items() if v is not None}
+        if not provided:
+            current = {k: (await store.get_setting(f"arb_{k}")) or ARB_DEFAULTS[f"arb_{k}"]
+                       for k in _ARB_RANGES}
+            await interaction.response.send_message(
+                "Current arb settings: " + ", ".join(f"{k}={v}" for k, v in current.items()),
+                ephemeral=True)
+            return
+        bad = [k for k, v in provided.items() if not _valid_arb_value(k, v)]
+        if bad:
+            ranges = "; ".join(f"{k}: {_ARB_RANGES[k][0]}–{_ARB_RANGES[k][1]}" for k in bad)
+            await interaction.response.send_message(f"⚠️ Out of range — {ranges}", ephemeral=True)
+            return
+        for k, v in provided.items():
+            await store.set_setting(f"arb_{k}", str(v))
+        if "interval_min" in provided and scheduler is not None:
+            try:
+                scheduler.reschedule_job("arb", trigger="interval",
+                                         minutes=provided["interval_min"])
+            except Exception as e:   # job not registered (e.g. --once) — settings still saved
+                log.warning("arb reschedule failed: %s", e)
+        await interaction.response.send_message(
+            "✅ Updated: " + ", ".join(f"{k}={v}" for k, v in provided.items()), ephemeral=True)
+
+    @bot.tree.command(name="arb-now",
+                      description="Scan the currency exchange for premium routes right now")
+    async def arb_now_cmd(interaction: discord.Interaction):
+        if arb_now is None:
+            await interaction.response.send_message(
+                "⚠️ Arb scanning isn't wired in this process.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        try:
+            routes, anchor_dev, league = await arb_now()
+        except ArbScanError as e:
+            await interaction.followup.send(f"⚠️ {e}")
+            return
+        except Exception as e:
+            log.warning("/arb-now failed: %s", e)
+            await interaction.followup.send("⚠️ Scan errored — check the logs.")
+            return
+        if not routes:
+            await interaction.followup.send(
+                f"No routes above thresholds right now (model noise ±{anchor_dev:.1f}%).")
+            return
+        await interaction.followup.send(embed=to_arb_embed(routes, anchor_dev, league))
 
     return bot

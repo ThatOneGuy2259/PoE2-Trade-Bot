@@ -61,3 +61,19 @@ async def test_get_uniques_overview_hits_uniques_segment():
     assert raw["Total"] == 1 and len(raw["Items"]) == 1
     assert "/Uniques/ByCategory" in str(sess.last_url)        # uniques segment, not Currencies
     assert "Category=weapon" in str(sess.last_url)
+
+
+async def test_get_exchange_snapshot_hits_endpoint():
+    sess = _FakeSession({"Epoch": 1783526400, "BaseCurrencyApiId": "exalted"})
+    client = Poe2ScoutClient(sess, ua="poe2bot/test", req_delay_s=0)
+    snap = await client.get_exchange_snapshot("Rise of the Abyssal")
+    assert snap["Epoch"] == 1783526400
+    assert "/Leagues/Rise%20of%20the%20Abyssal/ExchangeSnapshot" in str(sess.last_url)
+
+
+async def test_get_exchange_pairs_returns_raw_list():
+    sess = _FakeSession([{"CurrencyOne": {"ApiId": "vaal"}}])
+    client = Poe2ScoutClient(sess, ua="poe2bot/test", req_delay_s=0)
+    pairs = await client.get_exchange_pairs("Rise of the Abyssal")
+    assert pairs[0]["CurrencyOne"]["ApiId"] == "vaal"
+    assert "/SnapshotPairs" in str(sess.last_url)
