@@ -30,11 +30,16 @@ any data source) is explicitly footnoted.
   (validated: reproduces chaos/divine ≈ league `ChaosDivinePrice`). `RelativePrice`
   is NOT a pair-local price (prior design's error — disproven and discarded).
 - **Global reference price** per currency = `ValueTraded_self / VolumeTraded_self`,
-  consistent across all its pairs (validated on all active pairs). Used for the
-  value gate, not for route math.
-- Distribution with gates value ≥ 0.5 ex and fills ≥ 300/leg (live sample): 271
-  routes, median +3.8%, 122 above +5%, 98 above +10%, top ≈ +154%. Ungated the data
-  is garbage (junk-currency legs produce +2000% artifacts) — gates are load-bearing.
+  consistent across its pairs (note: consistency is partly tautological — poe2scout
+  derives ValueTraded from its global snapshot price — but that makes it exactly
+  right for the value/notional GATES; it is never used for route math).
+- **The model has a structural noise floor.** Averaged fill ratios mix both flow
+  directions; measured cycle deviation does NOT shrink with liquidity (median ~11–16%
+  across fill bands). Live proof: the all-anchor triangle div→ex→chaos→div measured
+  **+11.4%** — an uncapturable phantom. Calibration must sit above this floor.
+- Reviewer-measured alert counts (live, post-dedupe): gates at 10%/300 fills →
+  **52 alerts/hour** (too chatty, junk in top-5); at 25% profit + 1000 fills →
+  **9 alerts**, top-5 all plausible omen cross-pair premiums; at 2000 fills → 5.
 - Example validation: user-observed erasure-omen routes computed at −4.0% / −2.2% at
   probe time — sane magnitudes, correct mechanism, rates move hourly.
 
@@ -42,33 +47,46 @@ any data source) is explicitly footnoted.
 
 1. Parse SnapshotPairs → per-pair fill ratios + per-currency reference prices.
 2. Enumerate triangles `anchor → X → Y → anchor` where anchor ∈ {divine, chaos,
-   exalted} and X, Y are distinct non-anchor-or-anchor currencies with all three
-   pairs present. (Anchor→anchor legs allowed as inner legs, e.g. ex→omen→chaos→ex
-   uses the chaos/ex pair as the closing leg.)
-3. Route profit = product of the three executed leg rates − 1.
-4. Gates (all defaults settable, persisted):
-   - each leg's min-side `VolumeTraded ≥ min_fills` (default **300**),
+   exalted} and X, Y are distinct currencies with all three pairs present.
+   Anchor→anchor legs are allowed as inner legs (ex→omen→chaos→ex closes over the
+   chaos/ex pair) — but routes whose THREE currencies are all anchors are excluded
+   from alerting and instead define the noise baseline (next point).
+3. **Noise baseline:** each cycle, compute `anchor_dev` = |product − 1| of the
+   div→ex→chaos→div cycle (the most liquid triangle in the game; any deviation is
+   pure model error). Effective profit floor = `max(min_profit_pct, 2 × anchor_dev)`.
+   The baseline is printed in the embed footer ("model noise this hour: ±N%").
+4. Route profit = product of the three executed leg rates − 1.
+5. Gates (all defaults settable, persisted):
+   - each leg's min-side `VolumeTraded ≥ min_fills` (default **1000** units) AND
+     min-side notional `VolumeTraded × ref_price ≥ min_notional_ex` (default
+     **1000** exalted-value) — unit floors alone are incoherent across currencies
+     (300 divine ≈ 200k ex, 300 exalted ≈ 300 ex),
    - every non-anchor currency reference price ≥ `min_value_ex` (default **0.5**),
-   - profit ≥ `min_profit_pct` (default **10**).
-5. Dedupe: keep only the best route per off-anchor currency set (the same premium
+   - profit ≥ the effective floor above (default `min_profit_pct` = **25**).
+6. Dedupe: keep only the best route per off-anchor currency set (the same premium
    shows up via multiple anchors — one report each).
-6. Output `Route(legs: [Leg(frm, to, rate, min_fills)], profit_pct)` sorted desc.
+7. Output `Route(legs: [Leg(frm, to, rate, min_fills)], profit_pct)` sorted desc.
 
 ## Alerts & commands
 
 - APScheduler job (id `arb`), default interval 60 min (snapshot cadence), clamped
   15–360, persisted in settings, live-rescheduled on change.
 - Epoch dedup: if the snapshot `Epoch` hasn't advanced, skip the cycle entirely.
-  A route re-alerts only if its profit improved ≥ 5 percentage points since last
-  alert or it disappeared for ≥ 1 cycle and returned (in-memory state; restart
-  re-alerts once).
+- Churn damping (hourly ratio noise is ~±15%, so both bars sit above it): a route
+  first alerts only after qualifying in **2 consecutive epochs**; an already-alerted
+  route re-alerts only if profit improved ≥ **10 percentage points**, or it dropped
+  out for ≥ 2 cycles and re-qualified twice again (in-memory state; restart resets
+  the persistence counter — worst case one delayed, none duplicated).
 - Embed: top 5 routes, each as `div → Omen of Erasure → chaos → div  +23% (fills
   880/1.6k/2.3M)` plus per-leg rates on a second line. Footer: "estimates from last
   hour's executed rates — you must post & get filled; gold fee not included."
   Silent cycle when nothing qualifies.
-- `/arb-config [interval_min] [min_profit_pct] [min_fills] [min_value_ex]` —
-  manage-guild, validates ranges (interval 15–360, profit 1–500, fills 10–100000,
-  value 0–1000), persists, reschedules.
+- `/arb-config [interval_min] [min_profit_pct] [min_fills] [min_notional_ex]
+  [min_value_ex]` — manage-guild, validates ranges (interval 15–360, profit 1–500,
+  fills 10–100000, notional 0–10^6, value 0–1000), persists, reschedules. Rescheduling
+  requires the scheduler handle: `build_bot` gains a `scheduler=None` optional param
+  (same pattern as `poll_now`/`filter_client`), and the arb job is registered with
+  `id="arb"` so it can be looked up and rescheduled.
 - `/arb-now` — manual run, defer → report (reports "nothing above thresholds" rather
   than silence).
 - Failures (fetch error, malformed payload) route through the existing
@@ -93,9 +111,11 @@ League resolution: `store.get_active_league()` else `scout.get_current_league()`
 ## Testing
 
 - Engine: handcrafted pair fixtures — a known profitable triangle, each gate
-  boundary (fills, value, profit), anchor dedupe, no-routes case, sort order,
+  boundary (fills, notional, value, profit), all-anchor exclusion, dynamic noise
+  floor raising the effective gate, anchor dedupe, no-routes case, sort order,
   zero-volume pair skipped.
-- Re-alert policy: pure state-machine tests (improve/disappear/return, epoch skip).
+- Alert policy: pure state-machine tests (2-epoch persistence before first alert,
+  10pp re-alert bar, disappear/return, epoch skip).
 - Client methods: fake-session (existing pattern).
 - Integration: trimmed real SnapshotPairs fixture (~30 pairs) with a hand-verified
   expected route list.
