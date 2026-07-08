@@ -63,14 +63,14 @@ Expected: FAIL — `AttributeError: 'Poe2ScoutClient' object has no attribute 'g
 ```python
     async def get_exchange_snapshot(self, league: str) -> dict:
         """Current in-game Currency Exchange snapshot header (Epoch, base currency)."""
-        url = f"{self._base}/{self._realm}/Leagues/{quote(league)}/ExchangeSnapshot"
+        url = f"{self._base}/{self._realm}/Leagues/{quote(league, safe='')}/ExchangeSnapshot"
         async with self._session.get(url, headers=self._headers()) as r:
             r.raise_for_status()
             return await r.json()
 
     async def get_exchange_pairs(self, league: str) -> list[dict]:
         """Raw SnapshotPairs list (~2.2k pairs, one fetch) for the current snapshot."""
-        url = f"{self._base}/{self._realm}/Leagues/{quote(league)}/SnapshotPairs"
+        url = f"{self._base}/{self._realm}/Leagues/{quote(league, safe='')}/SnapshotPairs"
         async with self._session.get(url, headers=self._headers()) as r:
             r.raise_for_status()
             return await r.json()
@@ -298,7 +298,6 @@ def test_all_anchor_triangle_never_alerts_but_sets_floor():
     ] + BASE_PAIRS[3:]
     routes, dev = find_routes(build_market(skewed), CFG)
     assert dev > 30
-    assert all(r.key for r in routes)             # no all-anchor route (key never empty)
     # omen route (~+50%) is now BELOW the dynamic floor (2*dev > 60) -> filtered
     assert routes == []
 
@@ -384,16 +383,15 @@ def find_routes(market: Market, cfg: EngineConfig) -> tuple[list[Route], float]:
     anchor_dev = anchor_deviation_pct(market)
     floor = max(cfg.min_profit_pct, 2.0 * anchor_dev)
     best: dict[frozenset, Route] = {}
-    seen: set = set()
+    # No triangle-level dedupe here: the two orientations of a triangle have
+    # near-reciprocal products (only one can profit), so both must be evaluated;
+    # best-per-key below absorbs duplicates. (A `seen` set keyed on the undirected
+    # triangle made route survival depend on set-iteration order — real bug.)
     for a in ANCHORS:
         for b in market.adjacent(a):
             for c in market.adjacent(b) & market.adjacent(a):
                 if b == a or c == a or c == b:
                     continue
-                tri = (a, frozenset((b, c)))
-                if tri in seen:
-                    continue
-                seen.add(tri)
                 non_anchor = {b, c} - set(ANCHORS)
                 if not non_anchor:
                     continue                     # all-anchor: baseline only, never alerts
@@ -490,6 +488,10 @@ def test_one_cycle_gap_does_not_reset_alerted_state():
     p.update(2, [route("omen", 30)])                        # alerted at 30
     p.update(3, [])                                          # gone 1 only
     assert p.update(4, [route("omen", 33)]) == []           # back, +3pp: still silent
+    # the alerted baseline (30) must have survived the gap: +5pp still silent,
+    # (a buggy reset would treat this as a fresh route and alert after 2 epochs)
+    assert p.update(5, [route("omen", 35)]) == []
+    assert p.update(6, [route("omen", 41)]) != []           # +11pp vs 30: alerts
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -522,13 +524,18 @@ class AlertPolicy:
         self._alerted_pct: dict[frozenset, float] = {}
         self._missing: dict[frozenset, int] = {}
 
+    @property
+    def last_epoch(self) -> int | None:
+        return self._last_epoch
+
     def update(self, epoch: int, routes: list) -> list:
         if epoch == self._last_epoch:
             return []
         self._last_epoch = epoch
         present = {r.key: r for r in routes}
-        # age out absentees
-        for key in list(self._streak) + list(self._alerted_pct):
+        # age out absentees — union, NOT concatenation: an alerted key lives in both
+        # dicts and double-visiting it would double-count its missing cycles
+        for key in set(self._streak) | set(self._alerted_pct):
             if key in present:
                 continue
             self._missing[key] = self._missing.get(key, 0) + 1
@@ -576,6 +583,7 @@ git commit -m "feat: arb alert damping policy"
 - Produces (Task 6 relies on):
   - `DEFAULTS = {"arb_interval_min": 60, "arb_min_profit_pct": 25.0, "arb_min_fills": 1000, "arb_min_notional_ex": 1000.0, "arb_min_value_ex": 0.5}`
   - `async load_engine_config(store) -> EngineConfig` (settings with fallbacks).
+  - `class ArbScanError(Exception)` — user-presentable (`/arb-now` shows `str(e)`, e.g. the no-league `/setleague` hint).
   - `async run_arb_scan(store, scout, policy, notify, *, force: bool = False) -> tuple[list, float, str]` — resolves league (active setting else current), fetches snapshot + pairs, builds market, finds routes, applies policy (bypassed when `force` — `/arb-now` reports current routes regardless of damping and does NOT mutate policy state), sends `{"arb": {...}}` through `notify` only for non-forced runs with alerts; returns `(routes, anchor_dev, league)` for the command path.
   - `to_arb_embed(routes, anchor_dev: float, league: str) -> discord.Embed` — top 5, per-route line `div → omen-x → chaos → div  +32.5%` + second line with per-leg rates and fills; footer: `model noise this hour: ±N% · estimates from last hour's executed rates — you must post & get filled; gold fee not included`.
 
@@ -714,6 +722,8 @@ async def load_engine_config(store) -> EngineConfig:
 
 
 def _fmt_fills(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n/1_000_000:.1f}M"
     return f"{n/1000:.1f}k" if n >= 1000 else str(n)
 
 
@@ -731,14 +741,24 @@ def to_arb_embed(routes, anchor_dev: float, league: str) -> discord.Embed:
     return e
 
 
+class ArbScanError(Exception):
+    """User-presentable scan failure (e.g. no league resolvable)."""
+
+
 async def run_arb_scan(store, scout, policy: AlertPolicy, notify, *,
                        force: bool = False):
     """One scan. Scheduled runs (force=False) go through the damping policy and
     notify; /arb-now (force=True) reports the current gated routes without touching
     policy state or the alert channel. Returns (routes, anchor_dev_pct, league)."""
     league = await store.get_active_league() or await scout.get_current_league()
+    if not league:
+        raise ArbScanError("no league resolved — set one with /setleague")
     snap = await scout.get_exchange_snapshot(league)
     epoch = int(snap.get("Epoch", 0))
+    # Same snapshot as last cycle -> nothing can change; skip BEFORE the ~2.6 MB
+    # pairs fetch (spec: "skip the cycle entirely"). Policy re-checks as defense.
+    if not force and epoch == policy.last_epoch:
+        return [], 0.0, league
     pairs = await scout.get_exchange_pairs(league)
     cfg = await load_engine_config(store)
     routes, anchor_dev = find_routes(build_market(pairs), cfg)
@@ -824,7 +844,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
               arb_now=None, scheduler=None) -> commands.Bot:
 ```
 
-Commands (next to the other handlers; imports: `from .arbitrage.job import DEFAULTS as ARB_DEFAULTS, to_arb_embed`):
+Commands (next to the other handlers; imports: `from .arbitrage.job import ArbScanError, DEFAULTS as ARB_DEFAULTS, to_arb_embed`):
 
 ```python
     @bot.tree.command(name="arb-config",
@@ -878,6 +898,9 @@ Commands (next to the other handlers; imports: `from .arbitrage.job import DEFAU
         await interaction.response.defer()
         try:
             routes, anchor_dev, league = await arb_now()
+        except ArbScanError as e:
+            await interaction.followup.send(f"⚠️ {e}")
+            return
         except Exception as e:
             log.warning("/arb-now failed: %s", e)
             await interaction.followup.send("⚠️ Scan errored — check the logs.")
@@ -919,7 +942,7 @@ In `amain` (after `run_poll` definition):
         except Exception as e:
             arb_failures += 1
             log.warning("arb scan failed (%d consecutive): %s", arb_failures, e)
-            if arb_failures == 3:   # spec: failures surface on the health channel
+            if arb_failures % 3 == 0:   # health channel at every 3rd consecutive failure
                 await notify({"health": f"arb scan failing ({arb_failures} consecutive): {e}"})
 ```
 
