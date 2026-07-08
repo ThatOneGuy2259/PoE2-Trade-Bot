@@ -461,3 +461,11 @@ def test_arb_ranges_validate():
     assert _valid_arb_value("min_fills", 1000) and not _valid_arb_value("min_fills", 5)
     assert _valid_arb_value("min_notional_ex", 0) and not _valid_arb_value("min_notional_ex", 2e6)
     assert _valid_arb_value("min_value_ex", 0.5) and not _valid_arb_value("min_value_ex", 2000)
+
+
+from poe2bot.bot import _valid_window_hours
+
+
+def test_window_hours_range():
+    assert _valid_window_hours(1) and _valid_window_hours(6) and _valid_window_hours(48)
+    assert not _valid_window_hours(0) and not _valid_window_hours(49)

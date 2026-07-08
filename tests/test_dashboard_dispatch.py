@@ -71,3 +71,10 @@ async def test_status_payload_refreshes_with_overrides():
     await disp.handle({"status": {"last_poll_ts": 999, "fired": 2}})
     assert dash.updates[0][0] == "status"
     assert "<t:999:R>" in dash.updates[0][1].description
+
+
+async def test_refresh_all_updates_price_status_and_arb_placeholder():
+    dash = FakeDash()
+    disp = Dispatcher(dash, FakeStore({"league": "L"}), now_fn=lambda: 1000)
+    await disp.refresh_all()
+    assert {s for s, _ in dash.updates} == {"drops", "increases", "status", "arb"}

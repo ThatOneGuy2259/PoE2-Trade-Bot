@@ -172,6 +172,16 @@ class Dispatcher:
             rows, section, now_ts=now, window_h=window_h, overflow=overflow,
             mode=self._mode))
 
+    async def refresh_all(self) -> None:
+        await self._render_price("drops")
+        await self._render_price("increases")
+        await self.refresh_status()
+        # arb section refreshes on its next scan; render a placeholder only if absent
+        if not await self._store.get_setting("dash_msg_arb"):
+            await self._dash.update("arb", render_arb_section(
+                [], 0.0, await self._store.get_active_league() or "?",
+                int(self._now()), set()))
+
     async def refresh_status(self, **overrides) -> None:
         now = int(self._now())
         last_health = None

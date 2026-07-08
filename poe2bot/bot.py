@@ -283,6 +283,10 @@ def _valid_arb_value(name: str, v: float) -> bool:
     return lo <= v <= hi
 
 
+def _valid_window_hours(v: int) -> bool:
+    return 1 <= v <= 48
+
+
 def _chaos_str(c: float) -> str:
     return f"{c:g}c"
 
@@ -341,7 +345,7 @@ def to_price_embed(pf, prices: UnhideResult, sounds, league: str, min_chaos: flo
 
 def build_bot(store: Store, league_service: LeagueService, item_service: ItemService,
               settings, poll_now=None, filter_client=None, scout_client=None,
-              arb_now=None, scheduler=None) -> commands.Bot:
+              arb_now=None, scheduler=None, dashboard=None) -> commands.Bot:
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -436,8 +440,36 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     @bot.tree.command(name="setchannel", description="Send price/demand alerts to THIS channel")
     @app_commands.default_permissions(manage_guild=True)
     async def setchannel_cmd(interaction: discord.Interaction):
+        # re-anchoring makes ~12 REST calls — ack first (3s limit), then follow up
+        await interaction.response.defer()
         msg = await set_alert_channel_logic(store, interaction.channel_id)
-        await interaction.response.send_message(msg)
+        if dashboard is not None:
+            await dashboard.move_to(interaction.channel_id)   # Dispatcher.move_to delegate
+            await dashboard.refresh_all()
+        await interaction.followup.send(msg)
+
+    @bot.tree.command(name="dashboard",
+                      description="Refresh the dashboard, or set its rolling window")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(window_hours="Price sections show alerts from the last N hours (1–48)")
+    async def dashboard_cmd(interaction: discord.Interaction,
+                            window_hours: int | None = None):
+        if dashboard is None:
+            await interaction.response.send_message(
+                "⚠️ Dashboard isn't wired in this process.", ephemeral=True)
+            return
+        if window_hours is not None and not _valid_window_hours(window_hours):
+            await interaction.response.send_message(
+                "⚠️ window_hours must be 1–48.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if window_hours is not None:
+            await store.set_setting("dash_window_hours", str(window_hours))
+        await dashboard.refresh_all()
+        await interaction.followup.send(
+            f"✅ Dashboard refreshed"
+            + (f" · window set to {window_hours}h" if window_hours is not None else ""),
+            ephemeral=True)
 
     @bot.tree.command(name="sethealthchannel", description="Send pipeline-health messages to THIS channel")
     @app_commands.default_permissions(manage_guild=True)

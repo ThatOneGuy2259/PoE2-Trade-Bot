@@ -62,25 +62,22 @@ def test_format_digest_demand_label():
     assert "-60%" in table and "vol" in table                    # volume drop marked
 
 
-async def test_notifier_routes_digests_and_overflow(tmp_path):
-    from types import SimpleNamespace
-    from poe2bot.store import Store
-    from poe2bot.main import build_notifier
-    s = await Store.open(str(tmp_path / "t.db"))
-    await s.set_setting("alert_channel_id", "123")
-    sent = []
-    class _Ch:
-        async def send(self, content=None, embed=None): sent.append(embed.title if embed else content)
-    class _Bot:
-        def get_channel(self, cid): return _Ch() if cid == 123 else None
-    notify = build_notifier(_Bot(), s, SimpleNamespace(alert_channel_id=None, health_channel_id=None))
+async def test_notifier_routes_digests_and_overflow():
+    from tests.test_dashboard_dispatch import FakeDash, FakeStore
+    from poe2bot.dashboard import Dispatcher
+    dash = FakeDash()
+    disp = Dispatcher(dash, FakeStore(), now_fn=lambda: 1000)
+    notify = disp.handle
     await notify({"digest": [_ev()], "kind": "jumps"})
     await notify({"digest": [_ev(cls="CRASH", direction="down", pct=-0.4)], "kind": "drops"})
     await notify({"overflow": 3})
-    assert any("Jumps" in str(x) for x in sent)                  # up events -> jumps message
-    assert any("Drops" in str(x) for x in sent)                  # down events -> drops message
-    assert any("3 more" in str(x) for x in sent)                 # overflow still a plain line
-    await s.close()
+    sections = [s for s, _ in dash.updates]
+    assert "increases" in sections                               # up events -> increases section
+    assert "drops" in sections                                   # down events -> drops section
+    # overflow touches both price sections
+    overflow_updates = dash.updates[2:]
+    assert {s for s, _ in overflow_updates} == {"drops", "increases"}
+    assert any("3 suppressed" in (e.footer.text or "") for _, e in overflow_updates)
 
 
 def test_to_digest_embed_colors_and_title():
