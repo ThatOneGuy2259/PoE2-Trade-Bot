@@ -70,7 +70,7 @@ any data source) is explicitly footnoted.
 ## Alerts & commands
 
 - APScheduler job (id `arb`), default interval 60 min (snapshot cadence), clamped
-  15–360, persisted in settings, live-rescheduled on change.
+  5–360, persisted in settings, live-rescheduled on change.
 - Epoch dedup: if the snapshot `Epoch` hasn't advanced, skip the cycle entirely.
 - Churn damping (hourly ratio noise is ~±15%, so both bars sit above it): a route
   first alerts only after qualifying in **2 consecutive epochs** — any pre-alert gap
@@ -83,7 +83,7 @@ any data source) is explicitly footnoted.
   hour's executed rates — you must post & get filled; gold fee not included."
   Silent cycle when nothing qualifies.
 - `/arb-config [interval_min] [min_profit_pct] [min_fills] [min_notional_ex]
-  [min_value_ex]` — manage-guild, validates ranges (interval 15–360, profit 1–500,
+  [min_value_ex]` — manage-guild, validates ranges (interval 5–360, profit 1–500,
   fills 10–100000, notional 0–10^6, value 0–1000), persists, reschedules. Rescheduling
   requires the scheduler handle: `build_bot` gains a `scheduler=None` optional param
   (same pattern as `poll_now`/`filter_client`), and the arb job is registered with

@@ -270,7 +270,7 @@ def _valid_min_chaos(v: float) -> bool:
 
 
 _ARB_RANGES = {
-    "interval_min": (15, 360),
+    "interval_min": (5, 360),
     "min_profit_pct": (1, 500),
     "min_fills": (10, 100000),
     "min_notional_ex": (0, 1_000_000),
@@ -591,7 +591,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     @bot.tree.command(name="arb-config",
                       description="Tune exchange-premium alerts (blank = leave unchanged)")
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.describe(interval_min="Scan interval, minutes (15–360)",
+    @app_commands.describe(interval_min="Scan interval, minutes (5–360)",
                            min_profit_pct="Min route profit % (1–500)",
                            min_fills="Min fills per leg (10–100000)",
                            min_notional_ex="Min per-leg traded value in exalted (0–1000000)",

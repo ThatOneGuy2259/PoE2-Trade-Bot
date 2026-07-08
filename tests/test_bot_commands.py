@@ -455,7 +455,8 @@ from poe2bot.bot import _ARB_RANGES, _valid_arb_value
 
 
 def test_arb_ranges_validate():
-    assert _valid_arb_value("interval_min", 60) and not _valid_arb_value("interval_min", 5)
+    assert _valid_arb_value("interval_min", 60) and _valid_arb_value("interval_min", 5)
+    assert not _valid_arb_value("interval_min", 4)
     assert _valid_arb_value("min_profit_pct", 25) and not _valid_arb_value("min_profit_pct", 0.5)
     assert _valid_arb_value("min_fills", 1000) and not _valid_arb_value("min_fills", 5)
     assert _valid_arb_value("min_notional_ex", 0) and not _valid_arb_value("min_notional_ex", 2e6)
