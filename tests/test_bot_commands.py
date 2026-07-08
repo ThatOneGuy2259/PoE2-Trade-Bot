@@ -449,3 +449,14 @@ def test_price_embed_marker_never_truncated():
             total_lines = sum(f.value.count("\n") + 1 for f in e.fields) - 1
             # If marker was appended, some items are hidden behind "…and N more"
             assert reported_count > 0
+
+
+from poe2bot.bot import _ARB_RANGES, _valid_arb_value
+
+
+def test_arb_ranges_validate():
+    assert _valid_arb_value("interval_min", 60) and not _valid_arb_value("interval_min", 5)
+    assert _valid_arb_value("min_profit_pct", 25) and not _valid_arb_value("min_profit_pct", 0.5)
+    assert _valid_arb_value("min_fills", 1000) and not _valid_arb_value("min_fills", 5)
+    assert _valid_arb_value("min_notional_ex", 0) and not _valid_arb_value("min_notional_ex", 2e6)
+    assert _valid_arb_value("min_value_ex", 0.5) and not _valid_arb_value("min_value_ex", 2000)

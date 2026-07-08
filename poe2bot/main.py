@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, os, sys, time
+import asyncio, logging, os, sys, time
 from collections.abc import Mapping
 import aiohttp
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -14,6 +14,10 @@ from .detector.engine import DetectConfig
 from .health import CircuitBreaker, ping_dead_man
 from .alerts import to_embed, overflow_line, format_alert_lines, to_digest_embed, format_digest
 from .signals import to_currencies
+from .arbitrage.job import DEFAULTS as ARB_DEFAULTS, run_arb_scan, to_arb_embed
+from .arbitrage.policy import AlertPolicy
+
+log = logging.getLogger("poe2bot.main")
 
 
 def build_notifier(bot, store, settings):
@@ -37,6 +41,9 @@ def build_notifier(bot, store, settings):
                 payload["digest"], payload["kind"], payload.get("mode", "exalt")))
         elif isinstance(payload, dict) and "overflow" in payload:
             await channel.send(overflow_line(payload["overflow"]))
+        elif isinstance(payload, dict) and "arb" in payload:
+            a = payload["arb"]
+            await channel.send(embed=to_arb_embed(a["routes"], a["anchor_dev"], a["league"]))
         else:
             await channel.send(embed=to_embed(payload))   # legacy single-event (kept for compat)
     return notify
@@ -63,11 +70,30 @@ async def amain(env: Mapping[str, str]) -> None:
         async with poll_lock:
             return await poll_once(store, client, cfg, int(time.time()), breaker, notify)
 
-    bot = build_bot(store, league_service, item_service, settings, run_poll,
-                    filter_client=filter_client, scout_client=client)
-    notify = build_notifier(bot, store, settings)
-
     scheduler = AsyncIOScheduler()
+
+    arb_policy = AlertPolicy()
+
+    async def run_arb(force: bool = False):
+        return await run_arb_scan(store, client, arb_policy, notify, force=force)
+
+    arb_failures = 0
+
+    async def arb_job():
+        nonlocal arb_failures
+        try:
+            await run_arb()
+            arb_failures = 0
+        except Exception as e:
+            arb_failures += 1
+            log.warning("arb scan failed (%d consecutive): %s", arb_failures, e)
+            if arb_failures % 3 == 0:   # health channel at every 3rd consecutive failure
+                await notify({"health": f"arb scan failing ({arb_failures} consecutive): {e}"})
+
+    bot = build_bot(store, league_service, item_service, settings, run_poll,
+                    filter_client=filter_client, scout_client=client,
+                    arb_now=lambda: run_arb(force=True), scheduler=scheduler)
+    notify = build_notifier(bot, store, settings)
 
     async def poll_job():
         await run_poll()
@@ -80,6 +106,9 @@ async def amain(env: Mapping[str, str]) -> None:
     # recurring scheduler job is a plain interval — its first run is one interval out.
     scheduler.add_job(poll_job, "interval", minutes=settings.poll_interval_min)
     scheduler.add_job(prune_job, "interval", hours=24)
+    arb_interval = int(await store.get_setting("arb_interval_min")
+                       or ARB_DEFAULTS["arb_interval_min"])
+    scheduler.add_job(arb_job, "interval", minutes=arb_interval, id="arb")
     scheduler.start()
     try:
         await bot.start(settings.discord_token)

@@ -10,7 +10,9 @@ Polls poe2scout, alerts on price jumps/crashes/demand collapse.
    then `/pollnow` to fetch right away (or wait for the timer). Alerts begin once a baseline accrues.
    `/filter-fub-meme` fetches fubgun's uber-strict filter (or any public filter id) and adds the
    Goat alert sounds; `/filter-price-meme` and `/filter-price` additionally un-hide anything worth
-   ≥ 1 chaos (settable), listing what was un-hidden.
+   ≥ 1 chaos (settable), listing what was un-hidden. `/arb-now` and `/arb-config` scan the
+   in-game currency exchange for cross-pair premium routes (estimates from executed rates, not
+   guaranteed fills) and alert on a schedule.
 
 ## Try it without a Discord token
 
