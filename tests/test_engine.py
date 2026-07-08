@@ -150,7 +150,7 @@ async def test_fast_path_fires_immediately_and_topk_caps(tmp_path):
     kept, overflow = await detect(s, obss, Anchor(250.0, 1.0), league_started_at=0,
                                   now_ts=100_010, cfg=cfg)
     assert len(kept) == 2 and overflow == 1            # all 3 fire, top-2 kept
-    assert kept[0].severity >= kept[1].severity        # sorted by severity
+    assert kept[0].wfs >= kept[1].wfs                  # sorted by wfs
     # detector_state re-frozen + alert_log fired rows written
     st = await s.get_detector_state("c")
     assert st["mu_frozen"] is not None
@@ -416,4 +416,20 @@ async def test_cusum_freezes_reference_on_warmup(tmp_path):
                  league_started_at=0, now_ts=100_010, cfg=cfg)
     st = await s.get_detector_state("x")
     assert st["mu_frozen"] is not None                         # reference frozen at warmup, before any fire
+    await s.close()
+
+
+async def test_topk_ranks_by_wfs_not_raw_severity(tmp_path):
+    s = await Store.open(str(tmp_path / "t.db"))
+    cfg = _cfg(top_k=1)
+    # cheapvol: bigger log-move (higher raw severity) on a cheap, thin item -> low WFS
+    # bigval:   smaller log-move on an expensive, deep item -> high WFS
+    await _seed_flat(s, "cheapvol", base_ts=100, price=3.0, vol=1500.0)
+    await _seed_flat(s, "bigval", base_ts=100, price=200.0, vol=90000.0)
+    obss = [_cur(5.7, 1500.0, src_ts=100_000, item="cheapvol"),    # +90% log-move
+            _cur(300.0, 90000.0, src_ts=100_001, item="bigval")]   # +41% log-move
+    kept, overflow = await detect(s, obss, Anchor(250.0, 1.0), league_started_at=0,
+                                  now_ts=100_010, cfg=cfg)
+    assert len(kept) == 1 and overflow == 1            # BOTH fired; cap chose one
+    assert kept[0].item_id == "bigval"                 # WFS ordering, not raw severity
     await s.close()
