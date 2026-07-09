@@ -187,11 +187,6 @@ async def set_alert_channel_logic(store: Store, channel_id: int) -> str:
     return f"✅ Price/demand alerts will now post in <#{channel_id}>."
 
 
-async def set_health_channel_logic(store: Store, channel_id: int) -> str:
-    await store.set_setting("health_channel_id", str(channel_id))
-    return f"✅ Pipeline-health messages will now post in <#{channel_id}>."
-
-
 async def resolve_channel_id(store: Store, key: str, fallback: int | None) -> int | None:
     """Channel set live via a command wins; otherwise fall back to the env default."""
     v = await store.get_setting(key)
@@ -229,9 +224,7 @@ async def status_text(store: Store) -> str:
     top_k = await store.get_setting("top_k") or "8"
     cats = await store.get_setting("categories") or "currency (default)"
     alert_ch = await store.get_setting("alert_channel_id")
-    health_ch = await store.get_setting("health_channel_id")
     alert_disp = f"<#{alert_ch}>" if alert_ch else "(env default / run /setchannel)"
-    health_disp = f"<#{health_ch}>" if health_ch else "(env default / run /sethealthchannel)"
     divine = float(await store.get_setting("anchor_divine") or "1.0")
     chaos_divine = float(await store.get_setting("anchor_chaos_divine") or "1.0")
     bp = await resolve_breakpoint(store)
@@ -240,7 +233,7 @@ async def status_text(store: Store) -> str:
     display_line = f"Display: {mode}-mode (breakpoint {bp:g} ex/chaos, now {ratio:.3g})"
     return (f"League: {league}\nScanning: {cats}\nLast poll: {last_poll}\n"
             f"Per-category alert cap (K): {top_k}\n"
-            f"Alert channel: {alert_disp}\nHealth channel: {health_disp}\n{display_line}")
+            f"Alert channel: {alert_disp}\n{display_line}")
 
 
 _FILTER_ID_RE = re.compile(r"[A-Za-z0-9]{1,32}")
@@ -471,12 +464,6 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             + (f" · window set to {window_hours}h" if window_hours is not None else ""),
             ephemeral=True)
 
-    @bot.tree.command(name="sethealthchannel", description="Send pipeline-health messages to THIS channel")
-    @app_commands.default_permissions(manage_guild=True)
-    async def sethealthchannel_cmd(interaction: discord.Interaction):
-        msg = await set_health_channel_logic(store, interaction.channel_id)
-        await interaction.response.send_message(msg, ephemeral=True)
-
     @bot.tree.command(name="categories", description="Set item categories to scan (comma-separated)")
     @app_commands.autocomplete(categories=_category_autocomplete)
     async def categories_cmd(interaction: discord.Interaction, categories: str):
@@ -546,9 +533,11 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
         files = [
             discord.File(io.BytesIO(result.text.encode("utf-8")),
                          filename=output_filename(pf.name)),
-            discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME),
         ]
-        await interaction.followup.send(embed=to_goatfilter_embed(pf, result), files=files)
+        embed = to_goatfilter_embed(pf, result)
+        embed.description = (embed.description or "") + (
+            "\n🔊 sounds are a one-time install — run /filter-sounds to get them")
+        await interaction.followup.send(embed=embed, files=files)
 
     async def _price_filter_core(interaction: discord.Interaction, filter_id: str,
                                  min_chaos: float, with_sounds: bool, fresh: bool):
@@ -591,19 +580,20 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             text, sounds, prices = compose_filter(pf.text, donor, [], min_chaos)
             embed = to_price_embed(pf, prices, sounds, "?", min_chaos, failed_categories=0)
             embed.description = f"⚠️ {e} — price un-hides skipped.\n" + (embed.description or "")
+            embed.description += "\n🔊 sounds are a one-time install — run /filter-sounds to get them"
             await interaction.followup.send(embed=embed, files=[
                 discord.File(io.BytesIO(text.encode("utf-8")),
-                             filename=output_filename(pf.name, "PriceMeme")),
-                discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME)])
+                             filename=output_filename(pf.name, "PriceMeme"))])
             return
         text, sounds, prices = compose_filter(pf.text, donor, items, min_chaos)
         suffix = "PriceMeme" if with_sounds else "Price"
         files = [discord.File(io.BytesIO(text.encode("utf-8")),
                               filename=output_filename(pf.name, suffix))]
+        embed = to_price_embed(pf, prices, sounds, league, min_chaos, failed)
         if with_sounds:
-            files.append(discord.File(io.BytesIO(sounds_zip_bytes()), filename=SOUNDS_ZIP_NAME))
-        await interaction.followup.send(
-            embed=to_price_embed(pf, prices, sounds, league, min_chaos, failed), files=files)
+            embed.description = (embed.description or "") + (
+                "\n🔊 sounds are a one-time install — run /filter-sounds to get them")
+        await interaction.followup.send(embed=embed, files=files)
 
     @bot.tree.command(name="filter-price-meme",
                       description="Fubgun filter + Goat sounds + un-hide items worth ≥ min_chaos")
@@ -628,6 +618,21 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
                                filter_id: str = DEFAULT_FILTER_ID,
                                fresh: bool = False):
         await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=False, fresh=fresh)
+
+    @bot.tree.command(name="filter-sounds",
+                      description="Get the Goat sounds mp3 pack (one-time install)")
+    async def filter_sounds_cmd(interaction: discord.Interaction):
+        try:
+            data = sounds_zip_bytes()
+        except OSError as e:
+            log.warning("/filter-sounds assets unavailable: %s", e)
+            await interaction.response.send_message(
+                "⚠️ Sound assets are missing on the bot host.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Unzip into `Documents/My Games/Path of Exile 2/` — one-time install; "
+            "filter updates never change the sounds.",
+            file=discord.File(io.BytesIO(data), filename=SOUNDS_ZIP_NAME))
 
     @bot.tree.command(name="arb-config",
                       description="Tune exchange-premium alerts (blank = leave unchanged)")
@@ -672,6 +677,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
 
     @bot.tree.command(name="arb-now",
                       description="Scan the currency exchange for premium routes right now")
+    @app_commands.default_permissions(manage_guild=True)
     async def arb_now_cmd(interaction: discord.Interaction):
         if arb_now is None:
             await interaction.response.send_message(

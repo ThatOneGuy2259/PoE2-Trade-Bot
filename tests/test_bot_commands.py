@@ -3,7 +3,7 @@ from poe2bot.store import Store
 import discord
 from poe2bot.bot import (LeagueService, setleague_logic, status_text, set_categories_logic,
                          set_threshold_logic, price_text, topmovers_text,
-                         set_alert_channel_logic, set_health_channel_logic, resolve_channel_id,
+                         set_alert_channel_logic, resolve_channel_id,
                          ItemService, filter_item_choices, filter_category_choices, CATEGORIES,
                          sync_target_guilds, sync_commands, pollnow_logic, set_breakpoint_logic)
 from poe2bot.display import BREAKPOINT_SETTING
@@ -20,13 +20,6 @@ async def test_set_alert_channel_persists_and_resolves(tmp_path):
     assert "999" in msg
     assert await s.get_setting("alert_channel_id") == "999"
     assert await resolve_channel_id(s, "alert_channel_id", fallback=42) == 999
-    await s.close()
-
-
-async def test_set_health_channel_persists(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    await set_health_channel_logic(s, 555)
-    assert await resolve_channel_id(s, "health_channel_id", fallback=None) == 555
     await s.close()
 
 
@@ -469,3 +462,27 @@ from poe2bot.bot import _valid_window_hours
 def test_window_hours_range():
     assert _valid_window_hours(1) and _valid_window_hours(6) and _valid_window_hours(48)
     assert not _valid_window_hours(0) and not _valid_window_hours(49)
+
+
+# --- Task 7: /arb-now gate, /sethealthchannel removal, sounds split ----------
+
+
+def test_sethealthchannel_gone_and_filter_sounds_present():
+    import poe2bot.bot as botmod
+    assert not hasattr(botmod, "set_health_channel_logic")
+    src = open(botmod.__file__).read()
+    assert "sethealthchannel" not in src
+    assert 'name="filter-sounds"' in src
+    assert "filter-sounds" in src
+
+
+def test_arb_now_has_permission_gate():
+    src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
+    arb_now_block = src[src.index('name="arb-now"'):src.index("async def arb_now_cmd")]
+    assert "default_permissions" in arb_now_block
+
+
+def test_meme_commands_no_longer_attach_sounds():
+    src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
+    assert src.count("sounds_zip_bytes(") == 1        # only inside filter_sounds_cmd
+    assert "run /filter-sounds" in src                # the 🔊 hint line exists
