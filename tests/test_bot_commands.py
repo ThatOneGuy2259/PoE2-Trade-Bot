@@ -486,3 +486,13 @@ def test_meme_commands_no_longer_attach_sounds():
     src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
     assert src.count("sounds_zip_bytes(") == 1        # only inside filter_sounds_cmd
     assert "run /filter-sounds" in src                # the 🔊 hint line exists
+
+
+def test_bot_suppresses_all_mentions():
+    # dashboard content interpolates third-party API item names; a degenerate
+    # name must never ping @everyone/@here/users
+    from poe2bot.bot import build_bot
+    bot = build_bot(None, None, None, None)
+    am = bot.allowed_mentions
+    assert am is not None
+    assert am.everyone == False and am.users == False and am.roles == False and am.replied_user == False

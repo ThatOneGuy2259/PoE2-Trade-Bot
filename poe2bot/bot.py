@@ -341,7 +341,8 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
               settings, poll_now=None, filter_client=None, scout_client=None,
               arb_now=None, scheduler=None, dashboard=None) -> commands.Bot:
     intents = discord.Intents.default()
-    bot = commands.Bot(command_prefix="!", intents=intents)
+    bot = commands.Bot(command_prefix="!", intents=intents,
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @bot.event
     async def on_ready():
