@@ -109,3 +109,25 @@ def test_arb_section_pretty_names():
     e = render_arb_section([r], 7.7, "L", 777, set(),
                            names={"omen-a": "Omen of Alpha", "divine": "Divine Orb"})
     assert "Omen of Alpha" in e.description and "Divine Orb" in e.description
+
+
+from poe2bot.dashboard import _age, _ansi, _fit
+
+
+def test_ansi_wraps_with_escape_and_reset():
+    assert _ansi("31", "-38.2%") == "\x1b[31m-38.2%\x1b[0m"
+
+
+def test_age_buckets():
+    assert _age(1000, 990) == "now"          # < 60s
+    assert _age(1000, 1100) == "now"         # clock skew clamps to 0
+    assert _age(4000, 1000) == "50m"
+    assert _age(10000, 1000) == "2h"
+    assert _age(200_000, 1000) == "2d"
+
+
+def test_fit_pads_and_truncates():
+    assert _fit("Divine Orb", 12) == "Divine Orb  "
+    assert _fit("Greater Essence of the Infinite", 12) == "Greater Ess…"
+    assert len(_fit("Greater Essence of the Infinite", 12)) == 12
+    assert _fit(None, 4) == "    "

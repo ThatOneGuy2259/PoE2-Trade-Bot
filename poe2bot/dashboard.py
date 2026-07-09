@@ -18,6 +18,29 @@ def fmt_fills(n: int) -> str:
     return f"{n/1000:.1f}k" if n >= 1000 else str(n)
 
 
+_RESET = "\x1b[0m"
+
+
+def _ansi(code: str, s: str) -> str:
+    return f"\x1b[{code}m{s}{_RESET}"
+
+
+def _age(now_ts: int, src_ts: int) -> str:
+    d = max(0, int(now_ts) - int(src_ts))
+    if d < 60:
+        return "now"
+    if d < 3600:
+        return f"{d // 60}m"
+    if d < 86400:
+        return f"{d // 3600}h"
+    return f"{d // 86400}d"
+
+
+def _fit(s: str | None, width: int) -> str:
+    s = s or ""
+    return s[:width - 1] + "…" if len(s) > width else s.ljust(width)
+
+
 def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int,
                          overflow: int = 0, mode: str = "chaos") -> discord.Embed:
     def price(r):
