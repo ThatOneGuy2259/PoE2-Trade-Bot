@@ -13,7 +13,7 @@ class FakeMsg:
     def __init__(self, mid, channel):
         self.id, self.channel = mid, channel
         self.edits, self.pinned, self.deleted = [], False, False
-    async def edit(self, *, content): self.edits.append(content)
+    async def edit(self, *, embed): self.edits.append(embed)
     async def pin(self):
         if self.channel.forbid_pin:
             raise discord.Forbidden(SimpleNamespace(status=403, reason="f"), "no")
@@ -26,7 +26,7 @@ class FakeChannel:
     def __init__(self, cid, forbid_pin=False):
         self.id, self.forbid_pin = cid, forbid_pin
         self.sent, self._msgs, self._next = [], {}, 1
-    async def send(self, content):
+    async def send(self, *, embed):
         m = FakeMsg(self._next, self); self._next += 1
         self._msgs[m.id] = m; self.sent.append(m)
         return m
@@ -46,15 +46,15 @@ class FakeStore:
     async def set_setting(self, k, v): self._s[k] = v
 
 
-CONTENT = "## Test Content"
+EMBED = discord.Embed(title="x")
 
 
 async def test_creates_pins_and_stores_anchor_then_edits():
     ch = FakeChannel(10)
     d = Dashboard(FakeBot({10: ch}), FakeStore({"alert_channel_id": "10"}), None)
-    await d.update("drops", CONTENT)
+    await d.update("drops", EMBED)
     assert len(ch.sent) == 1 and ch.sent[0].pinned
-    await d.update("drops", CONTENT)
+    await d.update("drops", EMBED)
     assert len(ch.sent) == 1 and len(ch.sent[0].edits) == 1      # edited, not reposted
 
 
@@ -62,7 +62,7 @@ async def test_recreates_when_message_deleted():
     ch = FakeChannel(10)
     store = FakeStore({"alert_channel_id": "10", "dash_msg_drops": "10:999"})  # gone
     d = Dashboard(FakeBot({10: ch}), store, None)
-    await d.update("drops", CONTENT)
+    await d.update("drops", EMBED)
     assert len(ch.sent) == 1
     assert store._s["dash_msg_drops"] == "10:1"
 
@@ -71,32 +71,32 @@ async def test_recreates_on_channel_change():
     old, new = FakeChannel(10), FakeChannel(20)
     store = FakeStore({"alert_channel_id": "20", "dash_msg_drops": "10:1"})
     d = Dashboard(FakeBot({10: old, 20: new}), store, None)
-    await d.update("drops", CONTENT)
+    await d.update("drops", EMBED)
     assert len(new.sent) == 1 and store._s["dash_msg_drops"] == "20:1"
 
 
 async def test_pin_forbidden_sets_warning_but_works():
     ch = FakeChannel(10, forbid_pin=True)
     d = Dashboard(FakeBot({10: ch}), FakeStore({"alert_channel_id": "10"}), None)
-    await d.update("drops", CONTENT)
+    await d.update("drops", EMBED)
     assert len(ch.sent) == 1 and d.pin_warning
 
 
 async def test_no_channel_is_noop():
     d = Dashboard(FakeBot({}), FakeStore(), None)
-    await d.update("drops", CONTENT)                                # no raise, no-op
+    await d.update("drops", EMBED)                                # no raise, no-op
 
 
 async def test_concurrent_updates_create_single_anchor():
     ch = FakeChannel(10)
     d = Dashboard(FakeBot({10: ch}), FakeStore({"alert_channel_id": "10"}), None)
-    await asyncio.gather(*(d.update("drops", CONTENT) for _ in range(5)))
+    await asyncio.gather(*(d.update("drops", EMBED) for _ in range(5)))
     assert len(ch.sent) == 1 and len(ch.sent[0].edits) == 4       # lock serialized
 
 
 async def test_move_to_cleans_old_anchors():
     old = FakeChannel(10)
-    m = await old.send(CONTENT)
+    m = await old.send(embed=EMBED)
     store = FakeStore({"alert_channel_id": "10", "dash_msg_drops": f"10:{m.id}"})
     d = Dashboard(FakeBot({10: old}), store, None)
     await d.move_to(20)

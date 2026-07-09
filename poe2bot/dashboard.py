@@ -167,7 +167,7 @@ class Dashboard:
         cid = int(v) if v else self._fallback
         return self._bot.get_channel(cid) if cid else None
 
-    async def update(self, section: str, content: str) -> None:
+    async def update(self, section: str, embed) -> None:
         async with self._lock:
             channel = await self._channel()
             if channel is None:
@@ -179,11 +179,11 @@ class Dashboard:
                 if int(ch_id) == channel.id:
                     try:
                         msg = await channel.fetch_message(int(msg_id))
-                        await msg.edit(content=content)
+                        await msg.edit(embed=embed)
                         return
                     except discord.NotFound:
                         pass                      # deleted -> recreate below
-            msg = await channel.send(content)
+            msg = await channel.send(embed=embed)
             try:
                 await msg.pin()
                 self.pin_warning = False          # clears once pinning works again
