@@ -33,8 +33,9 @@ tests). The Dispatcher, payload shapes, store, and scheduler are untouched.
 ### 1. Renderers return `str`, not `discord.Embed`
 
 `render_price_section`, `render_arb_section`, `render_status` all return plain
-message content. `discord.Embed` import leaves dashboard.py entirely — renderers
-become pure string functions (simpler tests, no discord objects).
+message content — pure string functions, no discord objects (simpler tests).
+(`import discord` stays in dashboard.py: the `Dashboard` class still catches
+`discord.NotFound`/`Forbidden`/`HTTPException`.)
 
 Shared helpers in dashboard.py:
 

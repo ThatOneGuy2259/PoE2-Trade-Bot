@@ -113,6 +113,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Modify: `poe2bot/dashboard.py` — replace `render_price_section` entirely (currently ~lines 21–51)
 - Modify: `tests/test_dashboard_render.py` — replace all `render_price_section` tests
 - Modify: `tests/test_dashboard_dispatch.py` — string assertions (lines 7, 30, 46)
+- Modify: `tests/test_alerts.py:80` — same `.footer.text` → string fix
 
 **Interfaces:**
 - Consumes: `_ansi`, `_age`, `_fit` from Task 1; existing `_PRICE_TITLES`, `_MAX_ROWS`.
@@ -297,6 +298,20 @@ Three edits (renderer output is now a str):
 
 (in `FakeDash`, `test_digest_renders_window_section`, and `test_overflow_rerenders_both_price_sections_with_footer` respectively — the overflow one loses its `.footer.text` access.)
 
+Fourth edit, in `tests/test_alerts.py` — `test_notifier_routes_digests_and_overflow` (line 80) drives the real `Dispatcher` into `render_price_section` and asserts on `.footer.text`. Replace:
+
+```python
+    assert any("3 suppressed" in (e.footer.text or "") for _, e in overflow_updates)
+```
+
+with:
+
+```python
+    assert any("3 suppressed" in c for _, c in overflow_updates)
+```
+
+(Line 89's `"```" in up.description` in that file is `to_digest_embed` from `alerts.py` — untouched, leave it.)
+
 - [ ] **Step 5: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_dashboard_render.py tests/test_dashboard_dispatch.py -q`
@@ -305,7 +320,7 @@ Expected: PASS. Then the full suite: `.venv/bin/python -m pytest -q` — expecte
 - [ ] **Step 6: Commit**
 
 ```bash
-git add poe2bot/dashboard.py tests/test_dashboard_render.py tests/test_dashboard_dispatch.py
+git add poe2bot/dashboard.py tests/test_dashboard_render.py tests/test_dashboard_dispatch.py tests/test_alerts.py
 git commit -m "feat: price sections render as ANSI tables in plain content
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
@@ -316,7 +331,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ### Task 3: Arbitrage and Status sections become content strings
 
 **Files:**
-- Modify: `poe2bot/dashboard.py` — replace `render_arb_section` and `render_status`; delete `import discord`
+- Modify: `poe2bot/dashboard.py` — replace `render_arb_section` and `render_status`; update module docstring; KEEP `import discord` (the `Dashboard` class needs its exception types)
 - Modify: `tests/test_dashboard_render.py` — replace arb/status tests
 - Modify: `tests/test_dashboard_dispatch.py` — remaining `.description` assertions (lines 55, 65, 73)
 
