@@ -84,7 +84,7 @@ async def test_open_is_idempotent_re_migration(tmp_path):
     await s2.close()
 
 
-def _evt(name="Divine Orb", cls="CRASH", pct=-8.2):
+def _evt(name="Divine Orb", cls="CRASH", pct=-0.082):   # pct_move is a FRACTION
     return AlertEvent(item_id=name.lower().replace(" ", "-"), name=name, cls=cls,
                       direction="down" if pct < 0 else "up", magnitude=0.1,
                       pct_move=pct, baseline=1.0, current=0.9, severity=2.0,
@@ -96,11 +96,11 @@ async def test_recent_fired_alerts_window_filter_and_order(tmp_path):
     store = await Store.open(str(tmp_path / "t.db"))
     await store.record_alert(_evt("Old Crash"), True, None, src_ts=1000)
     await store.record_alert(_evt("New Crash"), True, None, src_ts=5000)
-    await store.record_alert(_evt("Jumpy", cls="JUMP", pct=9.0), True, None, src_ts=5000)
+    await store.record_alert(_evt("Jumpy", cls="JUMP", pct=0.09), True, None, src_ts=5000)
     await store.record_alert(_evt("Suppressed"), False, "cooldown", src_ts=5000)
     rows = await store.recent_fired_alerts(("CRASH", "DEMAND_COLLAPSE"), since_ts=2000)
     assert [r["name"] for r in rows] == ["New Crash"]
-    assert rows[0]["pct_move"] == -8.2 and rows[0]["price_chaos"] == 41.2
+    assert rows[0]["pct_move"] == -0.082 and rows[0]["price_chaos"] == 41.2
     both = await store.recent_fired_alerts(("CRASH",), since_ts=0)
     assert [r["name"] for r in both] == ["New Crash", "Old Crash"]   # DESC
     await store.close()

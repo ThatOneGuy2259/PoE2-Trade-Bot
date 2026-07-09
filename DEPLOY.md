@@ -30,9 +30,8 @@ on Tailscale to run — Tailscale is just how you reach the box.
    ```
    `permissions=19456` = View Channel + Send Messages + Embed Links. Pick your server,
    authorize. (No privileged intents are required — the bot never reads message content.)
-2. **Get the channel IDs.** Discord → User Settings → Advanced → enable **Developer Mode**.
-   Right-click your alerts channel → **Copy Channel ID**. Do the same for a health channel
-   if you want one (optional). Channel IDs are not secret.
+2. **Get the channel ID.** Discord → User Settings → Advanced → enable **Developer Mode**.
+   Right-click your alerts channel → **Copy Channel ID**. Channel IDs are not secret.
 
 ---
 
