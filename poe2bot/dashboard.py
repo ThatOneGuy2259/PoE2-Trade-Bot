@@ -42,36 +42,56 @@ def _fit(s: str | None, width: int) -> str:
 
 
 def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int,
-                         overflow: int = 0, mode: str = "chaos") -> discord.Embed:
+                         overflow: int = 0, mode: str = "chaos") -> str:
+    unit = "ex" if mode == "exalt" else "c"
+    move_color = "32" if kind == "increases" else "31"
+
     def price(r):
         p = r["price_exalt"] if mode == "exalt" else r["price_chaos"]
-        if p is None:
-            return "?"
-        return f"{p:.4g}ex" if mode == "exalt" else f"{p:.4g}c"
-    def pct(r):
+        return "?" if p is None else f"{p:.4g}{unit}"
+
+    def move(r):
         p = r["pct_move"]
         text = f"{p:+.1%}" if p is not None else "?%"
         if r.get("cls") == "DEMAND_COLLAPSE":
-            text += " vol"
+            text += "v"
         return text
-    def row_line(r):
-        line = f"**{r['name'] or r['item_id']}**  {pct(r)} · {price(r)}"
-        if r.get("liq_tier") == 0:
-            line += " ⚠"
-        if r.get("wfs"):
-            line += f" · wfs {r['wfs']:.1f}"
-        line += f" · <t:{r['src_ts']}:R>"
-        return line
-    lines = [row_line(r) for r in rows[:_MAX_ROWS]]
-    if len(rows) > _MAX_ROWS:
-        lines.append(f"+{len(rows) - _MAX_ROWS} more in window")
-    e = discord.Embed(title=_PRICE_TITLES[kind],
-                      description=("\n".join(lines) or f"nothing in the last {window_h}h")[:4096])
-    footer = f"last {window_h}h · updated <t:{now_ts}:R>"
-    if overflow:
-        footer = f"{overflow} suppressed by top-K cap <t:{now_ts}:R> · " + footer
-    e.set_footer(text=footer)
-    return e
+
+    def line(r):
+        name = _fit(r["name"] or r["item_id"], 17)
+        mv = _ansi(move_color, f"{move(r):>8}")
+        wfs = f"{r['wfs']:4.1f}" if r.get("wfs") else "    "
+        flag = " " + _ansi("33", "!") if r.get("liq_tier") == 0 else ""
+        return f"{name} {mv} {price(r):>7} {wfs} {_age(now_ts, r['src_ts']):>4}{flag}"
+
+    header = _ansi("30", f"{'ITEM':<17} {'MOVE':>8} {'PRICE':>7} {'WFS':>4} {'AGE':>4}")
+    shown = rows[:_MAX_ROWS]
+
+    def compose(k: int) -> str:
+        used = shown[:k]
+        body = [line(r) for r in used]
+        more = len(rows) - k
+        if not body:
+            body = [_ansi("30", f"nothing in the last {window_h}h")]
+        elif more:
+            body.append(_ansi("30", f"+{more} more in window"))
+        legend = []
+        if any(r.get("liq_tier") == 0 for r in used):
+            legend.append("! thin market")
+        if any(r.get("cls") == "DEMAND_COLLAPSE" for r in used):
+            legend.append("v volume dry-up")
+        foot = " · ".join(legend + [f"last {window_h}h", f"updated <t:{now_ts}:R>"])
+        if overflow:
+            foot += f" · {overflow} suppressed by top-K cap"
+        return "\n".join([f"## {_PRICE_TITLES[kind]}", "```ansi", header, *body,
+                          "```", f"-# {foot}"])
+
+    k = len(shown)
+    text = compose(k)
+    while len(text) > 1900 and k > 0:          # content cap 2000; never slice mid-escape
+        k -= 1
+        text = compose(k)
+    return text
 
 
 def render_arb_section(routes, anchor_dev: float, league: str, scanned_ts: int,
