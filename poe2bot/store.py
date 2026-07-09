@@ -106,6 +106,12 @@ class Store:
         row = await cur.fetchone()
         return row["league_id"] if row else None
 
+    async def get_league_rates(self, league_id: str) -> tuple[float, float] | None:
+        cur = await self._db.execute(
+            "SELECT divine_exalt, chaos_divine FROM league WHERE league_id=?", (league_id,))
+        r = await cur.fetchone()
+        return (r["divine_exalt"], r["chaos_divine"]) if r and r["divine_exalt"] else None
+
     async def get_league_started_at(self, league_id: str) -> int:
         cur = await self._db.execute(
             "SELECT started_at_real FROM league WHERE league_id=?", (league_id,))

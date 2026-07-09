@@ -16,7 +16,7 @@ from .display import BREAKPOINT_SETTING, resolve_breakpoint, resolve_mode, exalt
 from .lootfilter.assets import load_donor_text
 from .lootfilter.client import DEFAULT_FILTER_ID, FilterFetchError
 from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_bytes
-from .lootfilter.pricing import PriceFetchError, fetch_priced_items
+from .lootfilter.pricing import PriceFetchError, fetch_priced_items, priced_items_from_store
 from .lootfilter.transplant import transplant
 from .lootfilter.unhide import UnhideResult, compose_filter
 from .arbitrage.job import ArbScanError, DEFAULTS as ARB_DEFAULTS, to_arb_embed
@@ -551,7 +551,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
         await interaction.followup.send(embed=to_goatfilter_embed(pf, result), files=files)
 
     async def _price_filter_core(interaction: discord.Interaction, filter_id: str,
-                                 min_chaos: float, with_sounds: bool):
+                                 min_chaos: float, with_sounds: bool, fresh: bool):
         if filter_client is None or scout_client is None:
             await interaction.response.send_message(
                 "⚠️ Filter/price fetching isn't wired in this process.", ephemeral=True)
@@ -579,7 +579,10 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
                 await interaction.followup.send("⚠️ Donor sound assets are missing on the bot host.")
                 return
         try:
-            league, items, failed = await fetch_priced_items(scout_client, store)
+            if fresh:
+                league, items, failed = await fetch_priced_items(scout_client, store)
+            else:
+                league, items, failed = await priced_items_from_store(store)
         except PriceFetchError as e:
             if not with_sounds:
                 await interaction.followup.send(f"⚠️ {e} — nothing to deliver.")
@@ -605,20 +608,26 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
     @bot.tree.command(name="filter-price-meme",
                       description="Fubgun filter + Goat sounds + un-hide items worth ≥ min_chaos")
     @app_commands.describe(min_chaos="Un-hide items worth at least this many chaos (default 1)",
-                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
+                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)",
+                           fresh="Force a live price sweep (~15s) instead of the bot's "
+                                 "≤30-min-old data")
     async def filter_price_meme_cmd(interaction: discord.Interaction,
                                     min_chaos: float = 1.0,
-                                    filter_id: str = DEFAULT_FILTER_ID):
-        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=True)
+                                    filter_id: str = DEFAULT_FILTER_ID,
+                                    fresh: bool = False):
+        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=True, fresh=fresh)
 
     @bot.tree.command(name="filter-price",
                       description="Fubgun filter + un-hide items worth ≥ min_chaos (no meme sounds)")
     @app_commands.describe(min_chaos="Un-hide items worth at least this many chaos (default 1)",
-                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)")
+                           filter_id="pathofexile2.com filter id (default: fubgun Uber-Strict)",
+                           fresh="Force a live price sweep (~15s) instead of the bot's "
+                                 "≤30-min-old data")
     async def filter_price_cmd(interaction: discord.Interaction,
                                min_chaos: float = 1.0,
-                               filter_id: str = DEFAULT_FILTER_ID):
-        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=False)
+                               filter_id: str = DEFAULT_FILTER_ID,
+                               fresh: bool = False):
+        await _price_filter_core(interaction, filter_id, min_chaos, with_sounds=False, fresh=fresh)
 
     @bot.tree.command(name="arb-config",
                       description="Tune exchange-premium alerts (blank = leave unchanged)")
