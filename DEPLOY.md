@@ -61,7 +61,6 @@ The **only required** value is the token:
 ```ini
 DISCORD_TOKEN=<paste your bot token here, on the server only>
 ALERT_CHANNEL_ID=<optional — or leave blank and set it live with /setchannel>
-HEALTH_CHANNEL_ID=<optional>
 DISCORD_GUILD_ID=<optional — pin instant command sync to one server; blank = auto-detect>
 POLL_INTERVAL_MIN=30
 POE2SCOUT_UA=poe2bot/0.1 (contact: you@example.com)
@@ -73,7 +72,6 @@ DEAD_MAN_URL=<optional>
 | --- | --- | --- |
 | `DISCORD_TOKEN` | yes | Bot token from the Developer Portal. |
 | `ALERT_CHANNEL_ID` | no | Default alert channel; `/setchannel` overrides at runtime and wins. |
-| `HEALTH_CHANNEL_ID` | no | Channel for pipeline-health messages (source-down, arb-scan-failing, etc). |
 | `DISCORD_GUILD_ID` | no | Pin slash-command sync to one server for instant propagation; blank = auto-sync to every joined server. |
 | `POLL_INTERVAL_MIN` | no (default 30) | Minutes between poe2scout polls. |
 | `POE2SCOUT_UA` | no | User-Agent sent to poe2scout; set contact info per their request. |
