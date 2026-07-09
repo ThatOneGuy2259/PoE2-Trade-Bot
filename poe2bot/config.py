@@ -7,7 +7,6 @@ from collections.abc import Mapping
 class Settings:
     discord_token: str
     alert_channel_id: int | None    # optional env default; can be set live via /setchannel
-    health_channel_id: int | None
     db_path: str
     poll_interval_min: int
     poe2scout_ua: str
@@ -23,12 +22,10 @@ class Settings:
         if missing:
             raise ValueError(f"missing required env vars: {', '.join(missing)}")
         alert = env.get("ALERT_CHANNEL_ID")
-        health = env.get("HEALTH_CHANNEL_ID")
         guild = env.get("DISCORD_GUILD_ID")
         return cls(
             discord_token=env["DISCORD_TOKEN"],
             alert_channel_id=int(alert) if alert else None,
-            health_channel_id=int(health) if health else None,
             db_path=env.get("DB_PATH", "./poe2bot.db"),
             poll_interval_min=int(env.get("POLL_INTERVAL_MIN", "30")),
             poe2scout_ua=env.get("POE2SCOUT_UA", "poe2bot/0.1 (contact: unset)"),

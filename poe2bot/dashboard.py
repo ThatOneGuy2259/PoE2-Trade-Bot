@@ -27,12 +27,19 @@ def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int
         return f"{p:.4g}ex" if mode == "exalt" else f"{p:.4g}c"
     def pct(r):
         p = r["pct_move"]
-        text = f"{p:+.1f}%" if p is not None else "?%"
+        text = f"{p:+.1%}" if p is not None else "?%"
         if r.get("cls") == "DEMAND_COLLAPSE":
             text += " vol"
         return text
-    lines = [f"**{r['name'] or r['item_id']}**  {pct(r)} · {price(r)} · "
-             f"<t:{r['src_ts']}:R>" for r in rows[:_MAX_ROWS]]
+    def row_line(r):
+        line = f"**{r['name'] or r['item_id']}**  {pct(r)} · {price(r)}"
+        if r.get("liq_tier") == 0:
+            line += " ⚠"
+        if r.get("wfs"):
+            line += f" · wfs {r['wfs']:.1f}"
+        line += f" · <t:{r['src_ts']}:R>"
+        return line
+    lines = [row_line(r) for r in rows[:_MAX_ROWS]]
     if len(rows) > _MAX_ROWS:
         lines.append(f"+{len(rows) - _MAX_ROWS} more in window")
     e = discord.Embed(title=_PRICE_TITLES[kind],
@@ -45,10 +52,13 @@ def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int
 
 
 def render_arb_section(routes, anchor_dev: float, league: str, scanned_ts: int,
-                       new_keys: set) -> discord.Embed:
+                       new_keys: set, names=None) -> discord.Embed:
+    names = names or {}
+    def n(c):
+        return names.get(c, c)
     lines = []
     for r in routes[:5]:
-        path = " → ".join([r.legs[0].frm] + [l.to for l in r.legs])
+        path = " → ".join([n(r.legs[0].frm)] + [n(l.to) for l in r.legs])
         mark = "🆕 " if r.key in new_keys else ""
         lines.append(f"{mark}**{path}  {r.profit_pct:+.1f}%**")
         lines.append("  " + " · ".join(
@@ -225,7 +235,7 @@ class Dispatcher:
             self._arb_scanned_ts = a.get("epoch_ts") or int(self._now())
             await self._dash.update("arb", render_arb_section(
                 a["routes"], a["anchor_dev"], a["league"],
-                self._arb_scanned_ts, set(a.get("new_keys") or ())))
+                self._arb_scanned_ts, set(a.get("new_keys") or ()), names=a.get("names")))
         elif "health" in payload:
             await self._store.set_setting("last_health",
                                           f"{int(self._now())}:{payload['health']}")

@@ -67,3 +67,43 @@ async def fetch_priced_items(scout, store) -> tuple[str, list[PricedItem], int]:
     if failed == len(CATEGORIES):
         raise PriceFetchError("poe2scout returned no price data (all categories failed)")
     return league, list(best.values()), failed
+
+
+async def priced_items_from_store(store) -> tuple[str, list[PricedItem], int]:
+    """Instant pricing from the bot's own latest observations (<= one poll stale)."""
+    league = await store.get_active_league()
+    if not league:
+        raise PriceFetchError("no league resolved — set one with /setleague")
+    rates = await store.get_league_rates(league)
+    if not rates:
+        raise PriceFetchError(f"no exchange rates stored for {league!r} — run /pollnow first")
+    divine_exalt, chaos_divine = rates
+    chaos_per_exalt = chaos_divine / divine_exalt
+    rows = await store.latest_prices(league)
+    if not rows:
+        raise PriceFetchError(f"no price data stored for {league!r} — run /pollnow first")
+    best: dict[str, PricedItem] = {}
+    have_currency = have_uniques = False
+    for r in rows:
+        price = r["price_exalt"]
+        if r["is_currency_pair"]:
+            base, via, family = r["name"], None, "currency"
+            have_currency = True
+        else:
+            base, via, family = r["base_type"], r["name"], "uniques"
+            if base:
+                have_uniques = True
+        if not base or price is None or price <= 0:
+            continue
+        if '"' in base or not base.isprintable():
+            log.warning("skipping item with unsafe name: %r", base)
+            continue
+        item = PricedItem(basetype=base, chaos=float(price) * chaos_per_exalt,
+                          family=family, via=via)
+        cur = best.get(base)
+        if cur is None or item.chaos > cur.chaos:
+            best[base] = item
+    if not best:
+        raise PriceFetchError(f"no usable price rows for {league!r}")
+    missing = int(not have_currency) + int(not have_uniques)
+    return league, list(best.values()), missing

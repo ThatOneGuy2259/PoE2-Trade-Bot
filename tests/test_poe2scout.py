@@ -77,3 +77,14 @@ async def test_get_exchange_pairs_returns_raw_list():
     pairs = await client.get_exchange_pairs("Rise of the Abyssal")
     assert pairs[0]["CurrencyOne"]["ApiId"] == "vaal"
     assert "/SnapshotPairs" in str(sess.last_url)
+
+
+async def test_exchange_endpoints_apply_request_delay(monkeypatch):
+    sleeps = []
+    async def fake_sleep(s): sleeps.append(s)
+    monkeypatch.setattr("poe2bot.sources.poe2scout.asyncio.sleep", fake_sleep)
+    client = Poe2ScoutClient(_FakeSession({"Epoch": 1}), ua="t", req_delay_s=0.4)
+    await client.get_exchange_snapshot("L")
+    client2 = Poe2ScoutClient(_FakeSession([]), ua="t", req_delay_s=0.4)
+    await client2.get_exchange_pairs("L")
+    assert sleeps == [0.4, 0.4]

@@ -5,23 +5,23 @@ from poe2bot.dashboard import render_arb_section, render_price_section, render_s
 def _row(name, pct, ts, cls="CRASH"):
     return {"item_id": name.lower(), "name": name, "cls": cls, "direction": "down",
             "pct_move": pct, "price_chaos": 41.2, "price_exalt": 340.0,
-            "liq_tier": 2, "src_ts": ts}
+            "liq_tier": 2, "src_ts": ts, "wfs": None}
 
 
 def test_price_section_rows_order_age_and_title():
-    e = render_price_section([_row("Divine Orb", -8.2, 5000), _row("Chaos Orb", -3.1, 4000)],
+    e = render_price_section([_row("Divine Orb", -0.082, 5000), _row("Chaos Orb", -0.031, 4000)],
                              "drops", now_ts=6000, window_h=6)
     assert e.title == "📉 Drops"
     body = e.description
     assert body.index("Divine Orb") < body.index("Chaos Orb")     # newest first
     assert "-8.2%" in body and "41.2c" in body and "<t:5000:R>" in body
-    ex = render_price_section([_row("Divine Orb", -8.2, 5000)], "drops",
+    ex = render_price_section([_row("Divine Orb", -0.082, 5000)], "drops",
                               now_ts=6000, window_h=6, mode="exalt")
     assert "340ex" in ex.description                              # display-mode aware
 
 
 def test_price_section_caps_at_20_with_more_line_and_overflow_footer():
-    rows = [_row(f"Item{i:02d}", -1.0 - i, 9000 - i) for i in range(25)]
+    rows = [_row(f"Item{i:02d}", -(1.0 + i) / 100, 9000 - i) for i in range(25)]
     e = render_price_section(rows, "drops", now_ts=9000, window_h=6, overflow=7)
     assert e.description.count("\n") <= 21
     assert "+5 more in window" in e.description
@@ -46,8 +46,8 @@ def test_price_section_null_row_from_pre_dashboard_schema_renders_without_raisin
 
 
 def test_price_section_demand_collapse_marks_vol_crash_does_not():
-    vol_row = _row("Divine Orb", -60.0, 5000, cls="DEMAND_COLLAPSE")
-    crash_row = _row("Chaos Orb", -60.0, 4000, cls="CRASH")
+    vol_row = _row("Divine Orb", -0.60, 5000, cls="DEMAND_COLLAPSE")
+    crash_row = _row("Chaos Orb", -0.60, 4000, cls="CRASH")
     e = render_price_section([vol_row, crash_row], "drops", now_ts=6000, window_h=6)
     assert "-60.0% vol" in e.description
     lines = e.description.split("\n")
@@ -85,3 +85,27 @@ def test_status_section_fields():
     assert e.title == "🩺 Status"
     assert "<t:100:R>" in body and "L" in body and "source_down" in body
     assert "pin" in body.lower()                                   # missing-perms note
+
+
+def test_price_row_low_liq_marker_and_wfs():
+    row = dict(_row("Divine Orb", -0.082, 5000), liq_tier=0, wfs=2.3)
+    e = render_price_section([row], "drops", now_ts=6000, window_h=6)
+    assert "⚠" in e.description and "wfs 2.3" in e.description
+    row2 = dict(_row("Divine Orb", -0.082, 5000), liq_tier=2, wfs=None)
+    e2 = render_price_section([row2], "drops", now_ts=6000, window_h=6)
+    assert "⚠" not in e2.description and "wfs" not in e2.description
+
+
+def test_price_section_pct_move_is_fraction_not_prescaled():
+    # regression: pct_move is stored as a fraction (see signals.pct_from_log /
+    # alerts.py's :+.0% convention) — a -0.40 crash must render "-40.0%", not "-0.4%".
+    e = render_price_section([_row("Divine Orb", -0.40, 5000)], "drops",
+                             now_ts=6000, window_h=6)
+    assert "-40.0%" in e.description
+
+
+def test_arb_section_pretty_names():
+    r = _route("omen-a", 40.0)
+    e = render_arb_section([r], 7.7, "L", 777, set(),
+                           names={"omen-a": "Omen of Alpha", "divine": "Divine Orb"})
+    assert "Omen of Alpha" in e.description and "Divine Orb" in e.description

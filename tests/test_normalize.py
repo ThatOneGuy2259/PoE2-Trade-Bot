@@ -67,3 +67,17 @@ def test_normalize_uniques_maps_fields():
     assert o.price_exalt == 1000.0 and isinstance(o.price_exalt, float)
     assert o.volume == 7.0                                     # latest non-null PriceLog quantity
     assert o.stock == 3.0 and o.trade_id is None and o.valid is True
+
+
+def test_normalize_uniques_captures_base_type():
+    raw = {"Items": [{"UniqueItemId": 22, "Name": "Headhunter", "Type": "Heavy Belt",
+                      "Text": "Headhunter Heavy Belt", "CurrentPrice": 7000.0}]}
+    out = normalize_uniques(raw, "L", Anchor(divine_exalt=600.0, chaos_divine=25.0),
+                            100, "accessory")
+    assert out[0].base_type == "Heavy Belt"
+
+
+def test_normalize_currency_leaves_base_type_none():
+    raw = {"Items": [{"ApiId": "divine", "Text": "Divine Orb", "CurrentPrice": 600.0}]}
+    out = normalize_currency(raw, "L", Anchor(divine_exalt=600.0, chaos_divine=25.0), 100)
+    assert out[0].base_type is None

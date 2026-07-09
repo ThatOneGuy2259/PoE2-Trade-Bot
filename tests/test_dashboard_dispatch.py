@@ -18,8 +18,8 @@ class FakeStore:
 
 
 ROW = {"item_id": "d", "name": "Divine Orb", "cls": "CRASH", "direction": "down",
-       "pct_move": -8.0, "price_chaos": 41.0, "price_exalt": 340.0,
-       "liq_tier": 2, "src_ts": 900}
+       "pct_move": -0.08, "price_chaos": 41.0, "price_exalt": 340.0,
+       "liq_tier": 2, "src_ts": 900, "wfs": None}
 
 
 async def test_digest_renders_window_section():
@@ -78,3 +78,13 @@ async def test_refresh_all_updates_price_status_and_arb_placeholder():
     disp = Dispatcher(dash, FakeStore({"league": "L"}), now_fn=lambda: 1000)
     await disp.refresh_all()
     assert {s for s, _ in dash.updates} == {"drops", "increases", "status", "arb"}
+
+
+async def test_arb_payload_names_reach_renderer():
+    dash = FakeDash()
+    disp = Dispatcher(dash, FakeStore(), now_fn=lambda: 1000)
+    await disp.handle({"arb": {"routes": [], "new_keys": set(), "anchor_dev": 1.0,
+                               "league": "L", "epoch_ts": 5, "names": {"x": "X"}}})
+    # empty routes -> names unused, but the call must not raise; routes case covered
+    # by the renderer test. Assert section updated:
+    assert dash.updates[0][0] == "arb"

@@ -75,3 +75,51 @@ async def test_fetch_raises_when_meta_missing():
         await fetch_priced_items(scout, FakeStore())
 
 async def _none(): return None
+
+
+from poe2bot.lootfilter.pricing import priced_items_from_store
+
+
+class FakeStore2:
+    def __init__(self, league="L", rates=(600.0, 25.0), rows=()):
+        self._league, self._rates, self._rows = league, rates, list(rows)
+    async def get_active_league(self): return self._league
+    async def get_league_rates(self, league_id):
+        return self._rates if league_id == self._league else None
+    async def latest_prices(self, league_id): return self._rows
+
+
+def _row(item_id, name, price, base_type=None, cat="currency", pair=True):
+    return {"item_id": item_id, "name": name, "base_type": base_type,
+            "category": cat, "is_currency_pair": pair, "price_exalt": price,
+            "src_ts": 100}
+
+
+async def test_store_pricing_currency_and_unique_max_per_base():
+    rows = [_row("divine", "Divine Orb", 600.0),
+            _row("unique-1", "Headhunter", 7000.0, base_type="Heavy Belt",
+                 cat="accessory", pair=False),
+            _row("unique-2", "Junk Belt", 4.0, base_type="Heavy Belt",
+                 cat="accessory", pair=False)]
+    league, items, missing = await priced_items_from_store(FakeStore2(rows=rows))
+    by = {i.basetype: i for i in items}
+    assert by["Divine Orb"].chaos == pytest.approx(600.0 * 25.0 / 600.0)
+    assert by["Heavy Belt"].via == "Headhunter" and missing == 0
+
+
+async def test_store_pricing_uniques_absent_counts_missing():
+    league, items, missing = await priced_items_from_store(
+        FakeStore2(rows=[_row("divine", "Divine Orb", 600.0)]))
+    assert missing == 1                     # uniques family had no rows
+    assert items and items[0].family == "currency"
+
+
+async def test_store_pricing_no_data_raises():
+    with pytest.raises(PriceFetchError):
+        await priced_items_from_store(FakeStore2(rows=[]))
+
+
+async def test_store_pricing_skips_unsafe_names():
+    rows = [_row("bad", 'Bad "Name"', 600.0), _row("divine", "Divine Orb", 600.0)]
+    _, items, _ = await priced_items_from_store(FakeStore2(rows=rows))
+    assert [i.basetype for i in items] == ["Divine Orb"]

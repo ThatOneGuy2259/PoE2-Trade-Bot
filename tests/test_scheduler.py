@@ -247,3 +247,54 @@ async def test_digest_payloads_carry_chaos_mode(tmp_path, monkeypatch):
 async def test_digest_payloads_carry_exalt_mode(tmp_path, monkeypatch):
     digests = await _run_mode(tmp_path, monkeypatch, divine=190.0, chaos=10.0)   # 19 ex/chaos
     assert digests and all(p["mode"] == "exalt" for p in digests)
+
+
+# --- league reactivation + notify-failure bookkeeping (Task 2) -------------
+
+import math
+from poe2bot.models import Observation, LiquidityTier
+
+
+async def test_poll_reactivates_league_even_when_known(tmp_path):
+    s = await Store.open(str(tmp_path / "t.db"))
+    # L_old is currently active; L2 is already known (started != 0) but inactive —
+    # the pre-fix code would never re-activate it.
+    await s.upsert_league("L_old", "L_old", "L_old", 500, 250.0, 1.0)
+    await s.set_active_league("L_old")
+    await s.upsert_league("L2", "L2", "L2", 600, 250.0, 1.0)
+    await s.set_setting("league", "L2")
+    raw = json.loads((FIX / "poe2scout_currency.json").read_text())
+    async def notify(ev): pass
+    await poll_once(s, _StubClient(raw, divine=250.0), DetectConfig(),
+                    now_ts=1_000_000, breaker=CircuitBreaker(), notify=notify)
+    assert await s.get_active_league() == "L2"
+    await s.close()
+
+
+def _sched_obs(item, price, ts):
+    return Observation(item_id=item, league_id="L", src_ts=ts, wall_ts=ts,
+                       name=item, category="currency", is_currency_pair=True,
+                       log_price=math.log(price), price_exalt=price, volume=90000.0,
+                       vol_daily=90000.0, stock=None, doi=None,
+                       liq_tier=LiquidityTier.HIGH, trade_id=None, valid=True)
+
+
+async def test_notify_failure_does_not_mask_bookkeeping(tmp_path):
+    s = await Store.open(str(tmp_path / "t.db"))
+    await s.set_setting("league", "L")
+    # Warm detector state so this poll's +90% move fast-path fires a digest.
+    for k in range(20):
+        await s.insert_observation(_sched_obs("divine", 100.0, 1000 + k))
+    await s.update_detector_state("divine", mu_frozen=math.log(100.0), n_obs=20)
+    payload = {"Items": [{"ApiId": "divine", "Text": "Divine Orb",
+                          "CurrentPrice": 190.0, "CurrentQuantity": 500,
+                          "PriceLogs": [{"Quantity": 90000}]}]}
+    async def notify(ev): raise RuntimeError("discord down")
+    cb = CircuitBreaker()
+    n = await poll_once(s, _StubClient(payload, divine=250.0), DetectConfig(),
+                        now_ts=1_000_000, breaker=cb, notify=notify)
+    # notify blew up on the digest, but: no raise, bookkeeping done, breaker healthy
+    assert n >= 1                                       # the jump fired
+    assert await s.get_setting("last_poll_ts") == "1000000"
+    assert cb.is_open is False
+    await s.close()

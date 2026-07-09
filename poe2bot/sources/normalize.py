@@ -81,5 +81,6 @@ def normalize_uniques(raw: dict, league_id: str, anchor: Anchor, src_ts: int,
             name=it.get("Text") or it.get("Name") or item_id, category=category,
             is_currency_pair=False, log_price=to_log_price(float(price)), price_exalt=float(price),
             volume=volume, vol_daily=volume, stock=stock, doi=None,
-            liq_tier=tier_from_volume(volume), trade_id=None, valid=True))
+            liq_tier=tier_from_volume(volume), trade_id=None, valid=True,
+            base_type=it.get("Type")))
     return out

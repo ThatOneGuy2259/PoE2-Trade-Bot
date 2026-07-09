@@ -1,5 +1,6 @@
+import pytest
 from poe2bot.arbitrage.engine import EngineConfig, Leg, Route
-from poe2bot.arbitrage.job import DEFAULTS, load_engine_config, run_arb_scan, to_arb_embed
+from poe2bot.arbitrage.job import DEFAULTS, ArbScanError, load_engine_config, run_arb_scan, to_arb_embed
 from poe2bot.arbitrage.policy import AlertPolicy
 
 
@@ -7,8 +8,19 @@ class FakeStore:
     def __init__(self, settings=None, league=None):
         self._s = settings or {}
         self._l = league
+        self.item_names_calls = 0
     async def get_setting(self, key): return self._s.get(key)
     async def get_active_league(self): return self._l
+    async def item_names(self, league):
+        self.item_names_calls += 1
+        return getattr(self, "names", {})
+
+
+class FakeStoreRaisingNames(FakeStore):
+    """FakeStore variant where item_names raises RuntimeError."""
+    async def item_names(self, league):
+        self.item_names_calls += 1
+        raise RuntimeError("item_names failed: mock store error")
 
 
 def _r(pct=30.0):
@@ -89,3 +101,52 @@ async def test_run_arb_scan_force_reports_without_alerting_or_mutating():
     assert routes and sent == []                    # forced: reports, never notifies
     await run_arb_scan(store, scout, policy, notify)
     assert sent and sent[0]["arb"]["new_keys"] == set()   # policy saw epoch 1000 as ITS first
+
+
+async def test_missing_epoch_raises_arb_scan_error():
+    class NoEpochScout(FakeScout):
+        async def get_exchange_snapshot(self, league): return {}
+
+    async def _no_notify(p): pass
+
+    with pytest.raises(ArbScanError, match="Epoch"):
+        await run_arb_scan(FakeStore({"arb_min_fills": "100",
+                                      "arb_min_notional_ex": "100"}),
+                           NoEpochScout(), AlertPolicy(), _no_notify)
+
+
+async def test_payload_carries_names_and_embed_uses_them():
+    sent = []
+    async def notify(p): sent.append(p)
+
+    async def _no_notify(p): pass
+
+    store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
+    store.names = {"omen": "Omen of Testing"}          # FakeStore gains item_names
+    await run_arb_scan(store, FakeScout(), AlertPolicy(), notify)
+    names = sent[0]["arb"]["names"]
+    assert names["omen"] == "Omen of Testing"
+    e = to_arb_embed(sent[0]["arb"]["routes"], 1.0, "L", names=names)
+    assert "Omen of Testing" in e.description and "omen →" not in e.description
+
+
+async def test_forced_run_does_not_call_item_names():
+    """Forced /arb-now runs should not fetch item_names (wasteful duplicate)."""
+    store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
+    scout, policy = FakeScout(), AlertPolicy()
+    routes, dev, league = await run_arb_scan(store, scout, policy, lambda p: None, force=True)
+    assert routes, "forced run returns routes"
+    assert store.item_names_calls == 0, "forced run must not call item_names"
+
+
+async def test_non_forced_run_resilient_to_item_names_failure():
+    """Non-forced runs should survive item_names failure, using empty names dict."""
+    sent = []
+    async def notify(p): sent.append(p)
+
+    store = FakeStoreRaisingNames({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
+    scout, policy = FakeScout(), AlertPolicy()
+    routes, dev, league = await run_arb_scan(store, scout, policy, notify)
+    assert routes, "non-forced run returns routes despite names failure"
+    assert sent, "non-forced run notifies despite names failure"
+    assert sent[0]["arb"]["names"] == {}, "payload has empty names dict on failure"

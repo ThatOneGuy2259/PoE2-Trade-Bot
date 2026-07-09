@@ -161,10 +161,15 @@ def evaluate_demand(obs: Observation, volume_baseline: list[float],
         return None
     a = anchor or Anchor(1.0, 1.0)
     px, pdiv, pchaos = to_currencies(obs.price_exalt, a.divine_exalt, a.chaos_divine)
+    # WFS uses the PRE-collapse baseline volume (not the collapsed obs.volume) as the liquidity
+    # context — the item's realizable worth is what it was trading at before demand dropped, not
+    # the (deflated, sometimes near-zero) post-collapse number. Same helper/argument semantics as
+    # the PRICE path's _build_event, just fed the demand baseline instead of obs.volume.
+    wfs = wfs_phase1(obs.price_exalt, obs.liq_tier.gate, a.divine_exalt, base)
     return AlertEvent(item_id=obs.item_id, name=obs.name, cls="DEMAND_COLLAPSE",
                       direction="down", magnitude=-drop, pct_move=-drop, baseline=base,
                       current=obs.volume, severity=drop, liq_tier=obs.liq_tier,
-                      trade_id=obs.trade_id, wfs=0.0, price_exalt=px, price_div=pdiv,
+                      trade_id=obs.trade_id, wfs=wfs, price_exalt=px, price_div=pdiv,
                       price_chaos=pchaos, low_confidence=(obs.liq_tier == LiquidityTier.LOW))
 
 
@@ -267,16 +272,16 @@ async def detect(store, observations: list[Observation], anchor: Anchor,
                 _add(obs.category, dem)
             else:
                 await store.record_alert(dem, fired=False, suppressed_reason="demand_cooldown", src_ts=now_ts)
-    # Per-category top-K cap, then a final severity sort across the kept set for display order.
+    # Per-category top-K cap by WFS (unit-consistent across price/demand classes), then a final WFS sort across the kept set for display order.
     kept: list[AlertEvent] = []
     overflow = 0
     for evs in candidates_by_cat.values():
-        evs.sort(key=lambda e: e.severity, reverse=True)
+        evs.sort(key=lambda e: e.wfs, reverse=True)
         kept.extend(evs[: cfg.top_k])
         for ev in evs[cfg.top_k:]:
             await store.record_alert(ev, fired=False, suppressed_reason="overflow_capped", src_ts=now_ts)
         overflow += max(0, len(evs) - cfg.top_k)
-    kept.sort(key=lambda e: e.severity, reverse=True)
+    kept.sort(key=lambda e: e.wfs, reverse=True)
     for ev in kept:
         await store.record_alert(ev, fired=True, suppressed_reason=None, src_ts=now_ts)
     return kept, overflow
