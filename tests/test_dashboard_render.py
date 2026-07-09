@@ -5,7 +5,7 @@ from poe2bot.dashboard import render_arb_section, render_price_section, render_s
 def _row(name, pct, ts, cls="CRASH"):
     return {"item_id": name.lower(), "name": name, "cls": cls, "direction": "down",
             "pct_move": pct, "price_chaos": 41.2, "price_exalt": 340.0,
-            "liq_tier": 2, "src_ts": ts}
+            "liq_tier": 2, "src_ts": ts, "wfs": None}
 
 
 def test_price_section_rows_order_age_and_title():
@@ -85,3 +85,19 @@ def test_status_section_fields():
     assert e.title == "🩺 Status"
     assert "<t:100:R>" in body and "L" in body and "source_down" in body
     assert "pin" in body.lower()                                   # missing-perms note
+
+
+def test_price_row_low_liq_marker_and_wfs():
+    row = dict(_row("Divine Orb", -8.2, 5000), liq_tier=0, wfs=2.3)
+    e = render_price_section([row], "drops", now_ts=6000, window_h=6)
+    assert "⚠" in e.description and "wfs 2.3" in e.description
+    row2 = dict(_row("Divine Orb", -8.2, 5000), liq_tier=2, wfs=None)
+    e2 = render_price_section([row2], "drops", now_ts=6000, window_h=6)
+    assert "⚠" not in e2.description and "wfs" not in e2.description
+
+
+def test_arb_section_pretty_names():
+    r = _route("omen-a", 40.0)
+    e = render_arb_section([r], 7.7, "L", 777, set(),
+                           names={"omen-a": "Omen of Alpha", "divine": "Divine Orb"})
+    assert "Omen of Alpha" in e.description and "Divine Orb" in e.description
