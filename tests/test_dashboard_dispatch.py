@@ -18,7 +18,7 @@ class FakeStore:
 
 
 ROW = {"item_id": "d", "name": "Divine Orb", "cls": "CRASH", "direction": "down",
-       "pct_move": -8.0, "price_chaos": 41.0, "price_exalt": 340.0,
+       "pct_move": -0.08, "price_chaos": 41.0, "price_exalt": 340.0,
        "liq_tier": 2, "src_ts": 900, "wfs": None}
 
 

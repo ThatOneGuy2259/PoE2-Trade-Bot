@@ -27,7 +27,7 @@ def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int
         return f"{p:.4g}ex" if mode == "exalt" else f"{p:.4g}c"
     def pct(r):
         p = r["pct_move"]
-        text = f"{p:+.1f}%" if p is not None else "?%"
+        text = f"{p:+.1%}" if p is not None else "?%"
         if r.get("cls") == "DEMAND_COLLAPSE":
             text += " vol"
         return text
