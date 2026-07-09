@@ -19,7 +19,8 @@ from .lootfilter.package import SOUNDS_ZIP_NAME, output_filename, sounds_zip_byt
 from .lootfilter.pricing import PriceFetchError, fetch_priced_items, priced_items_from_store
 from .lootfilter.transplant import transplant
 from .lootfilter.unhide import UnhideResult, compose_filter
-from .arbitrage.job import ArbScanError, DEFAULTS as ARB_DEFAULTS, to_arb_embed
+from .arbitrage.job import ArbScanError, DEFAULTS as ARB_DEFAULTS
+from .dashboard import render_arb_section
 
 log = logging.getLogger(__name__)
 
@@ -701,6 +702,7 @@ def build_bot(store: Store, league_service: LeagueService, item_service: ItemSer
             names = await store.item_names(await store.get_active_league() or league)
         except Exception:
             names = {}
-        await interaction.followup.send(embed=to_arb_embed(routes, anchor_dev, league, names=names))
+        await interaction.followup.send(render_arb_section(
+            routes, anchor_dev, league, int(time.time()), set(), names=names))
 
     return bot

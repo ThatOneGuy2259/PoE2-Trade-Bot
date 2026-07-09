@@ -121,7 +121,9 @@ All available slash commands (cross-checked against `poe2bot/bot.py`):
 4. **`/dashboard`** (first run) — creates the four pinned dashboard messages (📉 Drops,
    📈 Increases, 💱 Arbitrage, 🩺 Status) in the alert channel and pins them. You only need
    to run this once per channel — after that the bot edits those same four messages in
-   place on every poll and arb scan; it never posts new standalone alert messages. Run
+   place on every poll and arb scan; it never posts new standalone alert messages.
+   Dashboard sections render as monospace ANSI tables — the red/green coloring
+   shows on Discord desktop and web; mobile shows the same table uncolored. Run
    `/dashboard` again any time to force a refresh or to change the rolling window
    (`/dashboard window_hours:12`).
 5. `/price divine` — shows the price in Exalted / Divine / Chaos.
