@@ -1,7 +1,6 @@
-"""Scheduled premium scan: fetch snapshot -> engine -> policy -> alert embed."""
+"""Scheduled premium scan: fetch snapshot -> engine -> policy -> dashboard payload."""
 from __future__ import annotations
 import logging
-import discord
 from .engine import EngineConfig, build_market, find_routes
 from .policy import AlertPolicy
 
@@ -26,27 +25,6 @@ async def load_engine_config(store) -> EngineConfig:
         min_notional_ex=await _get("arb_min_notional_ex", float, DEFAULTS["arb_min_notional_ex"]),
         min_value_ex=await _get("arb_min_value_ex", float, DEFAULTS["arb_min_value_ex"]),
     )
-
-
-def _fmt_fills(n: int) -> str:
-    if n >= 1_000_000:
-        return f"{n/1_000_000:.1f}M"
-    return f"{n/1000:.1f}k" if n >= 1000 else str(n)
-
-
-def to_arb_embed(routes, anchor_dev: float, league: str, names: dict | None = None) -> discord.Embed:
-    e = discord.Embed(title=f"💱 Exchange premiums — {league}")
-    lines = []
-    for r in routes[:5]:
-        path = " → ".join([(names or {}).get(r.legs[0].frm, r.legs[0].frm)] +
-                          [(names or {}).get(l.to, l.to) for l in r.legs])
-        lines.append(f"**{path}  {r.profit_pct:+.1f}%**")
-        lines.append("  " + " · ".join(
-            f"{l.frm}→{l.to} @{l.rate:.4g} ({_fmt_fills(l.fills)} fills)" for l in r.legs))
-    e.description = "\n".join(lines) or "(no routes)"
-    e.set_footer(text=(f"model noise this hour: ±{anchor_dev:.1f}% · estimates from last "
-                       f"hour's executed rates — you must post & get filled; gold fee not included"))
-    return e
 
 
 class ArbScanError(Exception):

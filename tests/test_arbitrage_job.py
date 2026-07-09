@@ -1,6 +1,6 @@
 import pytest
 from poe2bot.arbitrage.engine import EngineConfig, Leg, Route
-from poe2bot.arbitrage.job import DEFAULTS, ArbScanError, load_engine_config, run_arb_scan, to_arb_embed
+from poe2bot.arbitrage.job import DEFAULTS, ArbScanError, load_engine_config, run_arb_scan
 from poe2bot.arbitrage.policy import AlertPolicy
 
 
@@ -35,22 +35,6 @@ async def test_load_engine_config_defaults_and_overrides():
     cfg = await load_engine_config(FakeStore({"arb_min_profit_pct": "40",
                                               "arb_min_fills": "500"}))
     assert cfg.min_profit_pct == 40.0 and cfg.min_fills == 500
-
-
-def test_embed_shows_routes_noise_and_caveats():
-    e = to_arb_embed([_r(32.5)], anchor_dev=6.2, league="TestLeague")
-    assert "TestLeague" in e.title or "TestLeague" in (e.description or "")
-    body = (e.description or "") + "".join(f.value or "" for f in e.fields)
-    assert "divine" in body and "omen" in body and "+32.5%" in body
-    ft = e.footer.text or ""
-    assert "±6.2%" in ft and "gold fee" in ft
-
-
-def test_embed_caps_at_five_routes():
-    e = to_arb_embed([_r(50 - i) for i in range(9)], anchor_dev=1.0, league="L")
-    body = (e.description or "") + "".join(f.value or "" for f in e.fields)
-    assert "+46.0%" in body               # 5th-best route present
-    assert "+45.0%" not in body           # 6th-best route absent
 
 
 PAIRS_JSON = [  # minimal: consistent anchors + one premium omen (same shape as engine tests)
@@ -115,19 +99,18 @@ async def test_missing_epoch_raises_arb_scan_error():
                            NoEpochScout(), AlertPolicy(), _no_notify)
 
 
-async def test_payload_carries_names_and_embed_uses_them():
+async def test_payload_carries_names_and_renderer_uses_them():
     sent = []
     async def notify(p): sent.append(p)
-
-    async def _no_notify(p): pass
 
     store = FakeStore({"arb_min_fills": "100", "arb_min_notional_ex": "100"})
     store.names = {"omen": "Omen of Testing"}          # FakeStore gains item_names
     await run_arb_scan(store, FakeScout(), AlertPolicy(), notify)
     names = sent[0]["arb"]["names"]
     assert names["omen"] == "Omen of Testing"
-    e = to_arb_embed(sent[0]["arb"]["routes"], 1.0, "L", names=names)
-    assert "Omen of Testing" in e.description and "omen →" not in e.description
+    from poe2bot.dashboard import render_arb_section
+    t = render_arb_section(sent[0]["arb"]["routes"], 1.0, "L", 5, set(), names=names)
+    assert "Omen of Testing" in t and "omen →" not in t
 
 
 async def test_forced_run_does_not_call_item_names():

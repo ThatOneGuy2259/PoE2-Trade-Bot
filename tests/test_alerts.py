@@ -77,7 +77,7 @@ async def test_notifier_routes_digests_and_overflow():
     # overflow touches both price sections
     overflow_updates = dash.updates[2:]
     assert {s for s, _ in overflow_updates} == {"drops", "increases"}
-    assert any("3 suppressed" in (e.footer.text or "") for _, e in overflow_updates)
+    assert any("3 suppressed" in c for _, c in overflow_updates)
 
 
 def test_to_digest_embed_colors_and_title():
