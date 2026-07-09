@@ -66,7 +66,20 @@ DISCORD_GUILD_ID=<optional — pin instant command sync to one server; blank = a
 POLL_INTERVAL_MIN=30
 POE2SCOUT_UA=poe2bot/0.1 (contact: you@example.com)
 DB_PATH=/data/poe2bot.db
+DEAD_MAN_URL=<optional>
 ```
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | yes | Bot token from the Developer Portal. |
+| `ALERT_CHANNEL_ID` | no | Default alert channel; `/setchannel` overrides at runtime and wins. |
+| `HEALTH_CHANNEL_ID` | no | Channel for pipeline-health messages (source-down, arb-scan-failing, etc). |
+| `DISCORD_GUILD_ID` | no | Pin slash-command sync to one server for instant propagation; blank = auto-sync to every joined server. |
+| `POLL_INTERVAL_MIN` | no (default 30) | Minutes between poe2scout polls. |
+| `POE2SCOUT_UA` | no | User-Agent sent to poe2scout; set contact info per their request. |
+| `DB_PATH` | no (default `./poe2bot.db`) | SQLite ledger path; use `/data/poe2bot.db` in the container (backed by the volume). |
+| `DEAD_MAN_URL` | no | Heartbeat URL (e.g. a dead-man's-snitch/healthchecks.io check) pinged after every completed poll cycle — lets an external monitor page you if the bot's polling loop stalls entirely, independent of the in-Discord Status message. |
+
 You can leave `ALERT_CHANNEL_ID` blank and just run **`/setchannel`** in the room you want
 alerts in (see step 6) — that's stored in the DB and takes effect immediately, so changing
 rooms later never needs an env edit or restart. (Leave `DB_PATH=/data/poe2bot.db` — that's
@@ -97,14 +110,31 @@ The named volume `poe2bot-data` keeps your SQLite ledger across restarts/updates
 
 ## 6. Verify in Discord
 
+All available slash commands (cross-checked against `poe2bot/bot.py`):
+
+`/setchannel` `/setleague` `/pollnow` `/status` `/price` `/leagues` `/categories`
+`/threshold` `/pricebreakpoint` `/topmovers` `/dashboard` `/arb-now` `/arb-config`
+`/filter-fub-meme` `/filter-price-meme` `/filter-price` `/filter-sounds`
+
 1. In the channel you want alerts in, run **`/setchannel`** (admin-only) — alerts now post
    there. To move rooms later, just run `/setchannel` in the new room; no restart needed.
-   (Optionally `/sethealthchannel` for the pipeline-health messages.)
 2. `/setleague` — autocompletes from the live league list; pick the current league.
 3. `/pollnow` (admin) — fetch immediately instead of waiting for the timer; reports how many
    items were ingested. The bot also polls once automatically on startup.
-4. `/status` — shows league, last poll, alert cap, and the current alert/health channels.
+4. **`/dashboard`** (first run) — creates the four pinned dashboard messages (📉 Drops,
+   📈 Increases, 💱 Arbitrage, 🩺 Status) in the alert channel and pins them. You only need
+   to run this once per channel — after that the bot edits those same four messages in
+   place on every poll and arb scan; it never posts new standalone alert messages. Run
+   `/dashboard` again any time to force a refresh or to change the rolling window
+   (`/dashboard window_hours:12`).
 5. `/price divine` — shows the price in Exalted / Divine / Chaos.
+
+Watch the **🩺 Status** message, not the logs, for day-to-day health: it shows last poll
+time, league, breaker state, and arb-scan failures, and refreshes on every poll and every
+arb scan. A **Status timestamp that stops advancing is the alarm** — it means the poll (or
+arb) loop has stalled even though the container is still running. Pair it with
+`DEAD_MAN_URL` (see the env table above) for out-of-Discord paging if the whole process
+wedges.
 
 > First-time note: the bot **auto-syncs its slash commands to every server it's in on
 > startup**, so they appear within seconds — no `DISCORD_GUILD_ID` needed. (If you'd rather
@@ -136,7 +166,12 @@ docker run -d --name poe2bot --env-file poe2bot.env -v poe2bot-data:/data \
 
 - **Secrets:** `poe2bot.env` is git-ignored and `chmod 600`. Never commit it; never paste
   the token anywhere but this file. To rotate the token, edit the file and restart.
-- **Backups:** the ledger lives in the `poe2bot-data` volume. Back it up with
+- **Backups:** the ledger lives in the `poe2bot-data` volume. The DB runs in SQLite
+  **WAL mode**, so recent writes may sit in `poe2bot.db-wal` rather than `poe2bot.db`
+  itself — a backup that grabs only `poe2bot.db` can silently miss them. Either back up
+  all three files together (`poe2bot.db`, `poe2bot.db-wal`, `poe2bot.db-shm`) in one pass:
   `docker run --rm -v poe2bot-data:/data -v "$PWD":/backup alpine tar czf /backup/poe2bot-data.tgz -C /data .`
+  or checkpoint first so everything is flushed into the main file before copying just it:
+  `docker exec poe2bot sqlite3 /data/poe2bot.db "PRAGMA wal_checkpoint(TRUNCATE)"`
 - **Resource use:** tiny — one Python process, a few HTTP requests every 30 min, a small
   SQLite file. Fine on a Pi-class box or the smallest VPS.

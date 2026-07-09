@@ -12,7 +12,8 @@ Polls poe2scout, alerts on price jumps/crashes/demand collapse.
    in place — set the channel with `/setchannel`, tune the rolling window with `/dashboard`.
    `/filter-fub-meme` fetches fubgun's uber-strict filter (or any public filter id) and adds the
    Goat alert sounds; `/filter-price-meme` and `/filter-price` additionally un-hide anything worth
-   ≥ 1 chaos (settable), listing what was un-hidden. `/arb-now` and `/arb-config` scan the
+   ≥ 1 chaos (settable), listing what was un-hidden; `/filter-sounds` hands you the Goat alert
+   sounds mp3 pack directly, a one-time install into the game folder. `/arb-now` and `/arb-config` scan the
    in-game currency exchange for cross-pair premium routes (estimates from executed rates, not
    guaranteed fills) and alert on a schedule.
 
