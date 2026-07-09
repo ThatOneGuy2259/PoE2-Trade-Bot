@@ -1,6 +1,6 @@
-"""Persistent dashboard: four pinned, edited-in-place section embeds.
+"""Persistent dashboard: four pinned, edited-in-place section messages.
 
-Renderers here are pure (data in, Embed out). Anchor management and payload
+Renderers here are pure (data in, content string out). Anchor management and payload
 dispatch live in the classes below (Tasks 3-4 append them).
 """
 from __future__ import annotations
@@ -95,28 +95,36 @@ def render_price_section(rows: list[dict], kind: str, now_ts: int, window_h: int
 
 
 def render_arb_section(routes, anchor_dev: float, league: str, scanned_ts: int,
-                       new_keys: set, names=None) -> discord.Embed:
+                       new_keys: set, names=None) -> str:
     names = names or {}
+
     def n(c):
         return names.get(c, c)
-    lines = []
+
+    body = []
     for r in routes[:5]:
         path = " → ".join([n(r.legs[0].frm)] + [n(l.to) for l in r.legs])
-        mark = "🆕 " if r.key in new_keys else ""
-        lines.append(f"{mark}**{path}  {r.profit_pct:+.1f}%**")
-        lines.append("  " + " · ".join(
-            f"{l.frm}→{l.to} @{l.rate:.4g} ({fmt_fills(l.fills)} fills)" for l in r.legs))
-    if not lines:
-        lines = [f"no routes ≥ gate · model noise ±{anchor_dev:.1f}% · scanned <t:{scanned_ts}:R>"]
-    else:
-        lines.append(f"scanned <t:{scanned_ts}:R>")
-    e = discord.Embed(title="💱 Arbitrage", description="\n".join(lines)[:4096])
-    e.set_footer(text=(f"league {league} · model noise ±{anchor_dev:.1f}% · estimates from "
-                       f"executed rates — you must post & get filled; gold fee not included"))
-    return e
+        tag = "  " + _ansi("1;32", "NEW") if r.key in new_keys else ""
+        body.append(f"{_ansi('1;32', f'{r.profit_pct:+.1f}%')}  {path}{tag}")
+        body.append(_ansi("30", "        " + " · ".join(
+            f"@{l.rate:.4g} {fmt_fills(l.fills)} fills" for l in r.legs)))
+    if not body:
+        body = [_ansi("30", f"no routes ≥ gate · noise ±{anchor_dev:.1f}%")]
+    foot = (f"league {league} · noise ±{anchor_dev:.1f}% · scanned <t:{scanned_ts}:R> · "
+            f"estimates from executed rates — you must post & get filled; "
+            f"gold fee not included")
+
+    def compose(b):
+        return "\n".join(["## 💱 Arbitrage", "```ansi", *b, "```", f"-# {foot}"])
+
+    text = compose(body)
+    while len(text) > 1900 and len(body) > 2:   # drop whole routes (2 lines), never mid-escape
+        body = body[:-2]
+        text = compose(body)
+    return text
 
 
-def render_status(s: dict) -> discord.Embed:
+def render_status(s: dict) -> str:
     fired = f" · {s['fired']} alert(s) fired" if s.get("fired") is not None else ""
     lines = [
         f"last poll <t:{s['last_poll_ts']}:R>{fired}",
@@ -131,8 +139,7 @@ def render_status(s: dict) -> discord.Embed:
         lines.append(f"⚠️ last health event <t:{ts}:R>: {msg}")
     if s.get("pin_warning"):
         lines.append("📌 couldn't pin dashboard messages (need Manage Messages)")
-    e = discord.Embed(title="🩺 Status", description="\n".join(lines))
-    return e
+    return "\n".join(["## 🩺 Status", *lines])
 
 
 import asyncio
@@ -160,7 +167,7 @@ class Dashboard:
         cid = int(v) if v else self._fallback
         return self._bot.get_channel(cid) if cid else None
 
-    async def update(self, section: str, embed) -> None:
+    async def update(self, section: str, content: str) -> None:
         async with self._lock:
             channel = await self._channel()
             if channel is None:
@@ -172,11 +179,11 @@ class Dashboard:
                 if int(ch_id) == channel.id:
                     try:
                         msg = await channel.fetch_message(int(msg_id))
-                        await msg.edit(embed=embed)
+                        await msg.edit(content=content)
                         return
                     except discord.NotFound:
                         pass                      # deleted -> recreate below
-            msg = await channel.send(embed=embed)
+            msg = await channel.send(content)
             try:
                 await msg.pin()
                 self.pin_warning = False          # clears once pinning works again

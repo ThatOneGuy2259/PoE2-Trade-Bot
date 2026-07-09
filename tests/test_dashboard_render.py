@@ -100,38 +100,48 @@ def _route(name, pct):
                        Leg("chaos", "divine", 0.00013, 90000)), profit_pct=pct)
 
 
-def test_arb_section_routes_new_marker_and_scanned():
+def test_arb_section_routes_profit_new_tag_and_live_scanned_footer():
     r1, r2 = _route("omen-a", 40.0), _route("omen-b", 30.0)
-    e = render_arb_section([r1, r2], anchor_dev=7.7, league="L", scanned_ts=777,
+    t = render_arb_section([r1, r2], anchor_dev=7.7, league="L", scanned_ts=777,
                            new_keys={r1.key})
-    assert e.title == "💱 Arbitrage"
-    assert e.description.index("omen-a") < e.description.index("omen-b")
-    assert e.description.count("🆕") == 1
-    assert "<t:777:R>" in e.description
-    assert "±7.7%" in (e.footer.text or "")
+    assert t.startswith("## 💱 Arbitrage\n```ansi\n")
+    assert t.index("omen-a") < t.index("omen-b")
+    assert t.count(_ansi("1;32", "NEW")) == 1
+    assert _ansi("1;32", "+40.0%") in t
+    assert "fills" in t
+    foot = t.split("-# ")[1]
+    assert "±7.7%" in foot and "<t:777:R>" in foot and "gold fee" in foot and "league L" in foot
+    assert "<t:777:R>" not in t.split("```")[1]            # not inside the code block
 
 
 def test_arb_section_empty_state():
-    e = render_arb_section([], anchor_dev=12.3, league="L", scanned_ts=42, new_keys=set())
-    assert "no routes ≥ gate" in e.description
-    assert "±12.3%" in e.description and "<t:42:R>" in e.description
+    t = render_arb_section([], anchor_dev=12.3, league="L", scanned_ts=42, new_keys=set())
+    assert "no routes ≥ gate" in t and "±12.3%" in t and "<t:42:R>" in t
 
 
-def test_status_section_fields():
-    e = render_status({"last_poll_ts": 100, "fired": 3, "league": "L", "breaker": "closed",
-                       "arb_failures": 0, "last_health": (90, "source_down"),
-                       "window_h": 6, "pin_warning": True})
-    body = e.description
-    assert e.title == "🩺 Status"
-    assert "<t:100:R>" in body and "L" in body and "source_down" in body
-    assert "pin" in body.lower()                                   # missing-perms note
+def test_arb_section_caps_at_five_routes():
+    t = render_arb_section([_route(f"omen-{i}", 50.0 - i) for i in range(9)],
+                           anchor_dev=1.0, league="L", scanned_ts=1, new_keys=set())
+    assert "+46.0%" in t          # 5th-best present
+    assert "+45.0%" not in t      # 6th-best absent
+    assert len(t) <= 1900
 
 
 def test_arb_section_pretty_names():
     r = _route("omen-a", 40.0)
-    e = render_arb_section([r], 7.7, "L", 777, set(),
+    t = render_arb_section([r], 7.7, "L", 777, set(),
                            names={"omen-a": "Omen of Alpha", "divine": "Divine Orb"})
-    assert "Omen of Alpha" in e.description and "Divine Orb" in e.description
+    assert "Omen of Alpha" in t and "Divine Orb" in t
+
+
+def test_status_section_is_markdown_with_live_timestamps():
+    t = render_status({"last_poll_ts": 100, "fired": 3, "league": "L", "breaker": "closed",
+                       "arb_failures": 0, "last_health": (90, "source_down"),
+                       "window_h": 6, "pin_warning": True})
+    assert isinstance(t, str) and t.startswith("## 🩺 Status")
+    assert "```" not in t                                   # no code block: timestamps stay live
+    assert "<t:100:R>" in t and "L" in t and "source_down" in t
+    assert "pin" in t.lower()
 
 
 def test_ansi_wraps_with_escape_and_reset():

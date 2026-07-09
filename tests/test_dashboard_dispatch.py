@@ -52,7 +52,7 @@ async def test_arb_payload_renders_arb_section():
     await disp.handle({"arb": {"routes": [], "new_keys": set(), "anchor_dev": 9.9,
                                "league": "L", "epoch_ts": 500}})
     assert dash.updates[0][0] == "arb"
-    assert "±9.9%" in dash.updates[0][1].description
+    assert "±9.9%" in dash.updates[0][1]
 
 
 async def test_health_stores_and_refreshes_status():
@@ -62,7 +62,7 @@ async def test_health_stores_and_refreshes_status():
     await disp.handle({"health": "source_down"})
     assert store._s["last_health"].endswith(":source_down")
     assert dash.updates[-1][0] == "status"
-    assert "source_down" in dash.updates[-1][1].description
+    assert "source_down" in dash.updates[-1][1]
 
 
 async def test_status_payload_refreshes_with_overrides():
@@ -70,7 +70,7 @@ async def test_status_payload_refreshes_with_overrides():
     disp = Dispatcher(dash, FakeStore({"league": "L"}), now_fn=lambda: 1000)
     await disp.handle({"status": {"last_poll_ts": 999, "fired": 2}})
     assert dash.updates[0][0] == "status"
-    assert "<t:999:R>" in dash.updates[0][1].description
+    assert "<t:999:R>" in dash.updates[0][1]
 
 
 async def test_refresh_all_updates_price_status_and_arb_placeholder():
