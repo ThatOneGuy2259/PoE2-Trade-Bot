@@ -13,6 +13,11 @@ workflow" button only (never `pull_request`), so a fork PR can't run code on the
 If the runner user's HOME isn't where `poe2bot.env` lives, set the repo variable
 `POE2BOT_ENV_FILE` to its absolute path. The manual steps below remain valid as a fallback.
 
+The runner is registered for this repo on the box (on lenovo: `~/actions-runner-poe2bot`,
+running as a systemd service), and the env file is `~/PoE2-Trade-Bot/poe2bot.env`. The
+workflow uses `docker` if the runner user may, otherwise `sudo docker`, and refuses to touch
+the running container if `DISCORD_TOKEN` is empty in the env file.
+
 The workflow publishes the portal on `127.0.0.1:8787` of the box. That is reachable from
 the box itself and nowhere else until you follow "Putting the portal on the internet".
 
