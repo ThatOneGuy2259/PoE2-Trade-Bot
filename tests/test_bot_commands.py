@@ -1,190 +1,89 @@
-import pytest
-from poe2bot.store import Store
 import discord
-from poe2bot.bot import (LeagueService, setleague_logic, status_text, set_categories_logic,
-                         set_threshold_logic, price_text, topmovers_text,
-                         set_alert_channel_logic, resolve_channel_id,
-                         ItemService, filter_item_choices, filter_category_choices, CATEGORIES,
-                         sync_target_guilds, sync_commands, pollnow_logic, set_breakpoint_logic)
-from poe2bot.display import BREAKPOINT_SETTING
-from poe2bot.models import Observation, LiquidityTier
+import pytest
+from poe2bot.bot import (build_bot, is_divine, item_choices, resolve_item, setup_text,
+                         status_text, sync_commands, sync_target_guilds)
+from poe2bot.market.feed import HOUR
+from poe2bot.market.store import MarketStore
+from poe2bot.prefs import Prefs
+from tests.market_helpers import T0, FakeService, item_row, make_snapshot
 
 
-async def test_set_alert_channel_persists_and_resolves(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    # before any /setchannel: resolver falls back to the env default
-    assert await resolve_channel_id(s, "alert_channel_id", fallback=42) == 42
-    assert await resolve_channel_id(s, "alert_channel_id", fallback=None) is None
-    # /setchannel sets it live; resolver now returns the stored value, ignoring the fallback
-    msg = await set_alert_channel_logic(s, 999)
-    assert "999" in msg
-    assert await s.get_setting("alert_channel_id") == "999"
-    assert await resolve_channel_id(s, "alert_channel_id", fallback=42) == 999
-    await s.close()
+@pytest.fixture
+def prefs(tmp_path):
+    store = MarketStore(str(tmp_path / "m.db"))
+    yield Prefs(store)
+    store.close()
 
 
-async def test_status_shows_channel(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    txt = await status_text(s)
-    assert "Alert channel" in txt                    # shown even when unset
-    await set_alert_channel_logic(s, 777)
-    assert "777" in await status_text(s)              # reflects the live setting
-    await s.close()
-
-class _StubClient:
-    def __init__(self, leagues): self._l = leagues; self.calls = 0
-    async def get_leagues(self): self.calls += 1; return list(self._l)
-
-async def test_league_service_caches():
-    svc = LeagueService(_StubClient(["A", "B"]), ttl_s=100)
-    assert await svc.available(now_ts=0) == ["A", "B"]
-    await svc.available(now_ts=50)            # within ttl -> cached
-    assert svc._client.calls == 1
-    await svc.available(now_ts=200)           # expired -> refetch
-    assert svc._client.calls == 2
-
-async def test_setleague_validates(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    msg = await setleague_logic(s, ["Rise of the Abyssal", "Standard"], "Standard")
-    assert "Standard" in msg
-    assert "/pollnow" in msg                      # nudge the user to fetch immediately
-    assert await s.get_setting("league") == "Standard"
-    with pytest.raises(ValueError):
-        await setleague_logic(s, ["Standard"], "Nonexistent League")
-    await s.close()
+def _snap():
+    return make_snapshot(items=[
+        item_row("Metadata/Items/Currency/A", "Chaos Orb", vol_med=900),
+        item_row("Metadata/Items/Currency/B", "Orb of Chance", vol_med=500),
+        item_row("Metadata/Items/Currency/C", "Chance Shard", vol_med=100),
+        item_row("Metadata/Items/Currency/D", "Greater Chaos Orb", vol_med=50)])
 
 
-async def test_pollnow_logic_no_league(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    calls = []
-    async def poll_now(): calls.append(1); return 0
-    msg = await pollnow_logic(s, poll_now)
-    assert "setleague" in msg.lower()
-    assert calls == []                            # must NOT poll when no league is set
-    await s.close()
+def test_item_choices_prefix_first_then_contains_busiest_first():
+    names = [n for n, _ in item_choices(_snap(), "cha")]
+    assert names == ["Chaos Orb", "Chance Shard", "Orb of Chance", "Greater Chaos Orb"]
+    assert [n for n, _ in item_choices(_snap(), "")][:2] == ["Divine Orb", "Chaos Orb"]
+    assert item_choices(_snap(), "divi")[0][0] == "Divine Orb"   # the unit has no row of its own
+    assert is_divine("Divine") and is_divine(item_choices(_snap(), "div")[0][1])
+    assert not is_divine("Chaos Orb")
+    assert item_choices(_snap(), "zzz") == [] and item_choices(None, "x") == []
+    assert len(item_choices(_snap(), "", limit=2)) == 2
 
 
-async def test_pollnow_logic_source_down(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    await s.set_setting("league", "Runes of Aldur")
-    async def poll_now(): return -1               # poll_once returns -1 on source failure
-    msg = await pollnow_logic(s, poll_now)
-    assert "failed" in msg.lower()
-    await s.close()
+def test_resolve_item_by_id_exact_name_or_best_match():
+    snap = _snap()
+    assert resolve_item(snap, "Metadata/Items/Currency/C")["name"] == "Chance Shard"
+    assert resolve_item(snap, "orb of chance")["id"].endswith("/B")
+    assert resolve_item(snap, "great")["name"] == "Greater Chaos Orb"
+    assert resolve_item(snap, "nothing like it") is None
 
 
-async def test_pollnow_logic_success_reports_counts(tmp_path):
-    import math
-    s = await Store.open(str(tmp_path / "t.db"))
-    await s.set_setting("league", "Runes of Aldur")
-    # simulate a poll that ingested 2 items at the latest src_ts and fired 1 alert
-    async def poll_now():
-        for iid in ("divine", "exalted"):
-            await s.insert_observation(Observation(
-                item_id=iid, league_id="L", src_ts=100, wall_ts=100, name=iid,
-                category="currency", is_currency_pair=True, log_price=math.log(2.0),
-                price_exalt=2.0, volume=1.0, vol_daily=None, stock=None, doi=None,
-                liq_tier=LiquidityTier.HIGH, trade_id=None, valid=True))
-        return 1
-    msg = await pollnow_logic(s, poll_now)
-    assert "Runes of Aldur" in msg
-    assert "2 item" in msg and "1 alert" in msg   # 2 items ingested, 1 alert fired
-    await s.close()
-
-async def test_status_text(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    await s.set_setting("league", "Standard")
-    txt = await status_text(s)
-    assert "Standard" in txt
-    await s.close()
+def test_setup_text_reflects_settings(prefs):
+    svc = FakeService(_snap())
+    txt = setup_text(svc, prefs, None)
+    assert "not set" in txt and "off" in txt and "Big League" in txt
+    prefs.channel_id, prefs.ping_role_id, prefs.ping_pct = 111, 222, 40
+    txt = setup_text(svc, prefs, "https://market.example")
+    assert "<#111>" in txt and "<@&222>" in txt and "40%" in txt
+    assert "https://market.example" in txt
 
 
-async def test_categories_and_threshold(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    await set_categories_logic(s, ["currency", "uniques"])
-    assert await s.get_setting("categories") == "currency,uniques"
-    await set_threshold_logic(s, "currency", 0.2)
-    assert await s.get_setting("thr:currency") == "0.2"
-    # a fraction is required: a whole-number footgun (20 == "2000%") is rejected
-    with pytest.raises(ValueError):
-        await set_threshold_logic(s, "currency", 20)
-    with pytest.raises(ValueError):
-        await set_threshold_logic(s, "currency", 0)
-    await s.close()
+def test_status_text_states(prefs):
+    svc = FakeService(_snap())
+    assert "live" in status_text(svc, prefs, None)
+    assert f"<t:{T0 + HOUR}:t>" in status_text(svc, prefs, None)      # data through
+    assert "late" in status_text(svc, prefs, None, late=True)
+    svc.status = {**svc.status, "state": "backfilling", "detail": "history 3/200"}
+    assert "history 3/200" in status_text(svc, prefs, None)
 
 
-async def test_price_text_no_data_then_data(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    assert "no data" in (await price_text(s, "divine")).lower()
-    import math
-    await s.insert_observation(Observation(
-        item_id="divine", league_id="L", src_ts=1, wall_ts=1, name="Divine Orb",
-        category="currency", is_currency_pair=True, log_price=math.log(1.0), price_exalt=1.0,
-        volume=1500.0, vol_daily=None, stock=None, doi=None, liq_tier=LiquidityTier.HIGH,
-        trade_id="divine", valid=True))
-    txt = await price_text(s, "divine")
-    assert "Divine Orb" in txt and "HIGH" in txt
-    await s.close()
+def test_command_set_and_admin_gate(prefs):
+    bot = build_bot(FakeService(_snap()), prefs)
+    cmds = {c.name: c for c in bot.tree.get_commands()}
+    assert set(cmds) == {"price", "movers", "arb", "status", "about", "setup",
+                         "filter-fub-meme", "filter-price-meme", "filter-price",
+                         "filter-sounds"}
+    assert cmds["setup"].default_permissions.manage_guild and cmds["setup"].guild_only
+    assert all(len(c.description) <= 100 for c in cmds.values())      # Discord's limit
 
 
-async def test_topmovers_empty_during_warmup(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    assert "no movers" in (await topmovers_text(s, 5)).lower()
-    await s.close()
+def test_bot_suppresses_all_mentions(prefs):
+    # replies interpolate third-party item names; a degenerate name must never ping
+    am = build_bot(FakeService(_snap()), prefs).allowed_mentions
+    assert am.everyone is False and am.users is False and am.roles is False
+    assert am.replied_user is False
 
 
-# --- autocomplete: items (store-backed; covers currency + uniques) ---------
+def test_meme_commands_do_not_attach_sounds():
+    import poe2bot.bot as botmod
+    src = open(botmod.__file__, encoding="utf-8").read()
+    assert src.count("sounds_zip_bytes(") == 1        # only inside filter_sounds_cmd
+    assert "run /filter-sounds" in src                # the hint line exists
 
-def _item_obs(item_id, name, league="Standard", ts=100, currency=True):
-    import math
-    return Observation(item_id=item_id, league_id=league, src_ts=ts, wall_ts=ts, name=name,
-                       category="currency" if currency else "weapon", is_currency_pair=currency,
-                       log_price=math.log(2.0), price_exalt=2.0, volume=1.0, vol_daily=None,
-                       stock=None, doi=None, liq_tier=LiquidityTier.HIGH, trade_id=None, valid=True)
-
-
-async def test_item_service_lists_observed_items_incl_uniques(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    svc = ItemService(s, ttl_s=100)
-    assert await svc.available(now_ts=0) == []                 # no league -> empty
-    await s.set_setting("league", "Standard")
-    assert await svc.available(now_ts=0) == []                 # league set, no obs yet
-    await s.insert_observation(_item_obs("divine", "Divine Orb"))
-    await s.insert_observation(_item_obs("unique-42", "Bluetongue Shortsword", currency=False))
-    await s.insert_observation(_item_obs("other", "Other", league="HC"))   # different league
-    pairs = await svc.refresh("Standard", now_ts=200)
-    assert ("Divine Orb", "divine") in pairs
-    assert ("Bluetongue Shortsword", "unique-42") in pairs      # uniques now searchable by name
-    assert all(name != "Other" for name, _ in pairs)           # other-league item excluded
-    await s.close()
-
-
-async def test_item_service_latest_name_and_league_switch(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    svc = ItemService(s, ttl_s=100)
-    await s.set_setting("league", "Standard")
-    await s.insert_observation(_item_obs("divine", "Divine Orb", ts=100))
-    await s.insert_observation(_item_obs("divine", "Divine Orb v2", ts=300))   # newer name
-    assert ("Divine Orb v2", "divine") in await svc.refresh("Standard", now_ts=400)
-    await s.insert_observation(_item_obs("hc-item", "HC Item", league="Hardcore"))
-    await s.set_setting("league", "Hardcore")                  # league change -> re-read even in ttl
-    pairs = await svc.available(now_ts=410)
-    assert ("HC Item", "hc-item") in pairs and all(i != "divine" for _, i in pairs)
-    await s.close()
-
-
-def test_filter_item_choices():
-    pairs = [("Divine Orb", "divine"), ("Exalted Orb", "exalted"), ("Fancy", "xyz")]
-    assert filter_item_choices(pairs, "div") == [("Divine Orb", "divine")]      # name match
-    assert filter_item_choices(pairs, "xyz") == [("Fancy", "xyz")]              # id match
-    assert filter_item_choices(pairs, "ORB") == [("Divine Orb", "divine"),
-                                                 ("Exalted Orb", "exalted")]    # case-insensitive
-    assert filter_item_choices(pairs, "") == pairs                             # empty -> all
-    many = [(f"Item {i}", f"id{i}") for i in range(40)]
-    assert len(filter_item_choices(many, "item")) == 25                        # capped at 25
-
-
-# --- autocomplete: categories (preset, comma-aware) ------------------------
 
 def test_sync_target_guilds():
     # explicit DISCORD_GUILD_ID wins, ignoring joined list
@@ -241,67 +140,6 @@ async def test_sync_commands_no_targets_falls_back_global():
     assert r["mode"] == "global"
     assert t.global_syncs == 1 and t.cleared == 0 and t.guild_syncs == []
 
-
-def test_categories_constant_shape():
-    ids = {api_id for api_id, *_ in CATEGORIES}
-    assert {"currency", "fragments", "runes", "essences"} <= ids          # currency-family
-    assert {"weapon", "armour", "accessory"} <= ids                       # uniques (Phase 2B)
-    assert all(isinstance(a, str) and isinstance(l, str) and fam in {"currency", "uniques"}
-               for a, l, fam in CATEGORIES)
-
-
-def test_category_family():
-    from poe2bot.categories import category_family
-    assert category_family("currency") == "currency"
-    assert category_family("weapon") == "uniques"
-    assert category_family("not-a-real-category") is None                 # unknown -> None, no raise
-
-
-def test_filter_category_choices():
-    # single token: matches api_id or label, case-insensitive
-    opts = filter_category_choices("frag")
-    assert opts == [("fragments", "fragments")]
-    assert filter_category_choices("Soul") == [("ultimatum", "ultimatum")]      # label match
-    assert filter_category_choices("") == [(a, a) for a, *_ in CATEGORIES]       # all, value=id
-    # comma list: completes the LAST token, preserves earlier ones, skips chosen
-    opts = filter_category_choices("currency,fr")
-    assert ("currency,fragments", "currency,fragments") in opts
-    assert all(not v.endswith(",currency") for _, v in opts)                     # 'currency' excluded
-    assert filter_category_choices("currency,fragments,").count(("currency,fragments,currency",
-                                                                 "currency,fragments,currency")) == 0
-
-
-# --- currency-display breakpoint command + status line ----------------------
-
-async def test_set_breakpoint_logic_persists(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    msg = await set_breakpoint_logic(s, 25.0)
-    assert "25" in msg
-    assert await s.get_setting(BREAKPOINT_SETTING) == "25.0"
-    await s.close()
-
-
-async def test_set_breakpoint_logic_rejects_non_positive(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    with pytest.raises(ValueError):
-        await set_breakpoint_logic(s, 0.0)
-    with pytest.raises(ValueError):
-        await set_breakpoint_logic(s, -3.0)
-    await s.close()
-
-
-async def test_status_text_shows_breakpoint_and_mode(tmp_path):
-    s = await Store.open(str(tmp_path / "t.db"))
-    await s.set_setting("league", "L")
-    await s.set_setting("anchor_divine", "240.0")       # 24 ex/chaos -> chaos-mode
-    await s.set_setting("anchor_chaos_divine", "10.0")
-    txt = await status_text(s)
-    assert "chaos-mode" in txt
-    assert "20" in txt                                  # default breakpoint shown
-    await s.close()
-
-
-# --- /goatfilter embed --------------------------------------------------------
 
 from poe2bot.bot import to_goatfilter_embed
 from poe2bot.lootfilter.client import PublicFilter
@@ -442,57 +280,3 @@ def test_price_embed_marker_never_truncated():
             total_lines = sum(f.value.count("\n") + 1 for f in e.fields) - 1
             # If marker was appended, some items are hidden behind "…and N more"
             assert reported_count > 0
-
-
-from poe2bot.bot import _ARB_RANGES, _valid_arb_value
-
-
-def test_arb_ranges_validate():
-    assert _valid_arb_value("interval_min", 60) and _valid_arb_value("interval_min", 5)
-    assert not _valid_arb_value("interval_min", 4)
-    assert _valid_arb_value("min_profit_pct", 25) and not _valid_arb_value("min_profit_pct", 0.5)
-    assert _valid_arb_value("min_fills", 1000) and not _valid_arb_value("min_fills", 5)
-    assert _valid_arb_value("min_notional_ex", 0) and not _valid_arb_value("min_notional_ex", 2e6)
-    assert _valid_arb_value("min_value_ex", 0.5) and not _valid_arb_value("min_value_ex", 2000)
-
-
-from poe2bot.bot import _valid_window_hours
-
-
-def test_window_hours_range():
-    assert _valid_window_hours(1) and _valid_window_hours(6) and _valid_window_hours(48)
-    assert not _valid_window_hours(0) and not _valid_window_hours(49)
-
-
-# --- Task 7: /arb-now gate, /sethealthchannel removal, sounds split ----------
-
-
-def test_sethealthchannel_gone_and_filter_sounds_present():
-    import poe2bot.bot as botmod
-    assert not hasattr(botmod, "set_health_channel_logic")
-    src = open(botmod.__file__).read()
-    assert "sethealthchannel" not in src
-    assert 'name="filter-sounds"' in src
-    assert "filter-sounds" in src
-
-
-def test_arb_now_has_permission_gate():
-    src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
-    arb_now_block = src[src.index('name="arb-now"'):src.index("async def arb_now_cmd")]
-    assert "default_permissions" in arb_now_block
-
-
-def test_meme_commands_no_longer_attach_sounds():
-    src = open(__import__("poe2bot.bot", fromlist=["bot"]).__file__).read()
-    assert src.count("sounds_zip_bytes(") == 1        # only inside filter_sounds_cmd
-    assert "run /filter-sounds" in src                # the 🔊 hint line exists
-
-
-def test_bot_suppresses_all_mentions():
-    # dashboard content interpolates third-party API item names; a degenerate
-    # name must never ping @everyone/@here/users
-    from poe2bot.bot import build_bot
-    bot = build_bot(None, None, None, None)
-    am = bot.allowed_mentions
-    assert am is not None
-    assert am.everyone == False and am.users == False and am.roles == False and am.replied_user == False

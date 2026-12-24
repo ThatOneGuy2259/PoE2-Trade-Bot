@@ -93,19 +93,3 @@ class Poe2ScoutClient:
                                    per_page: int = 250) -> dict:
         """All unique items in one equipment category, via Uniques/ByCategory."""
         return await self._paginate_by_category(league, "Uniques", category, per_page)
-
-    async def get_exchange_snapshot(self, league: str) -> dict:
-        """Current in-game Currency Exchange snapshot header (Epoch, base currency)."""
-        await asyncio.sleep(self._req_delay_s)
-        url = f"{self._base}/{self._realm}/Leagues/{quote(league, safe='')}/ExchangeSnapshot"
-        async with self._session.get(url, headers=self._headers()) as r:
-            r.raise_for_status()
-            return await r.json()
-
-    async def get_exchange_pairs(self, league: str) -> list[dict]:
-        """Raw SnapshotPairs list (~2.2k pairs, one fetch) for the current snapshot."""
-        await asyncio.sleep(self._req_delay_s)
-        url = f"{self._base}/{self._realm}/Leagues/{quote(league, safe='')}/SnapshotPairs"
-        async with self._session.get(url, headers=self._headers()) as r:
-            r.raise_for_status()
-            return await r.json()

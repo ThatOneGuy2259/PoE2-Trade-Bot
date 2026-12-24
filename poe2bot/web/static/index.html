@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoE2 Market Watch</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>PoE2 Market Watch</h1>
+      <p class="sub">Hourly currency-exchange prices, straight from GGG's public feed</p>
+    </div>
+    <div class="controls">
+      <label class="field">League
+        <select id="league" aria-label="League"></select>
+      </label>
+      <div id="status" class="status" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span><span id="status-text">Connecting…</span>
+      </div>
+    </div>
+  </header>
+
+  <section id="tiles" class="tiles" aria-label="Market summary"></section>
+
+  <div class="cols">
+    <section class="card" aria-labelledby="movers-h">
+      <div class="card-head">
+        <h2 id="movers-h">Price moves <span class="muted" id="movers-count"></span></h2>
+        <div class="seg" role="group" aria-label="Which moves to show">
+          <button data-feed="high" class="on">Deep markets</button>
+          <button data-feed="med">+ Medium</button>
+          <button data-feed="all">All</button>
+          <button data-feed="supply">Supply watch</button>
+        </div>
+      </div>
+      <p class="note" id="movers-note"></p>
+      <ol id="movers" class="feed"></ol>
+    </section>
+
+    <section class="card" aria-labelledby="arb-h">
+      <div class="card-head">
+        <h2 id="arb-h">Arbitrage routes <span class="muted" id="arb-count"></span></h2>
+      </div>
+      <p class="note" id="arb-note"></p>
+      <ol id="arb" class="feed"></ol>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="market-h">
+    <div class="card-head">
+      <h2 id="market-h">Market <span class="muted" id="market-count"></span></h2>
+      <div class="filters">
+        <input id="q" type="search" placeholder="Search items" aria-label="Search items">
+        <select id="cat" aria-label="Category"></select>
+        <select id="liq" aria-label="Market depth">
+          <option value="liquid">Deep + medium markets</option>
+          <option value="high">Deep markets only</option>
+          <option value="all">All items</option>
+        </select>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table id="market">
+        <thead><tr>
+          <th data-sort="name" class="l">Item</th>
+          <th data-sort="price" title="Volume-weighted price of the most recent traded hour">Price</th>
+          <th data-sort="c2h" title="Last 2 hours against the 24 hours before them">2h</th>
+          <th data-sort="cday" title="Last 24 hours against the 24 hours before">24h</th>
+          <th data-sort="cweek" title="Last 24 hours against the same day a week earlier">7d</th>
+          <th data-sort="vol_med" title="Median value traded per hour over the last day, in divine">Traded / h</th>
+          <th data-sort="volx" title="Latest hour's traded value against its own daily median">Vol ×</th>
+          <th data-sort="askx" title="Units on offer against their own daily median. Low = supply drying up">On offer ×</th>
+          <th class="l">48 hours</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <p>Prices are hourly averages of completed trades on the in-game Currency Exchange. GGG publishes each hour
+      once it has ended, so nothing here can be newer than the last full hour.</p>
+    <p>This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
+      Item names and icons via poe2scout.</p>
+  </footer>
+</div>
+
+<dialog id="detail" aria-labelledby="detail-name">
+  <div class="detail-head">
+    <img id="detail-icon" alt="" width="40" height="40">
+    <div class="grow">
+      <h2 id="detail-name"></h2>
+      <p class="muted" id="detail-meta"></p>
+    </div>
+    <div class="seg" role="group" aria-label="Time range">
+      <button data-range="48" class="on">48 hours</button>
+      <button data-range="0">All (8 days)</button>
+    </div>
+    <button id="detail-close" class="icon-btn" aria-label="Close">✕</button>
+  </div>
+  <div id="detail-stats" class="tiles small"></div>
+  <div id="chart" class="chart" tabindex="0" aria-label="Price, traded value and units on offer by hour. Use left and right arrow keys to read values."></div>
+  <ul id="detail-signals" class="chips"></ul>
+  <details class="table-view">
+    <summary>Show the data as a table</summary>
+    <div class="table-scroll short"><table id="detail-table"><thead><tr>
+      <th class="l">Hour</th><th>Price</th><th>Traded (div)</th><th>On offer</th><th>Bids (div)</th>
+    </tr></thead><tbody></tbody></table></div>
+  </details>
+  <div id="tip" class="tip" hidden></div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

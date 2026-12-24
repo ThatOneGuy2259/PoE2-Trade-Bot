@@ -4,14 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "poe2bot"
-version = "0.1.0"
+version = "2.0.0"
 requires-python = ">=3.11"
 dependencies = [
   "discord.py>=2.3,<3",
   "aiohttp>=3.9",
   "yarl>=1.9",
-  "aiosqlite>=0.19",
-  "APScheduler>=3.10,<4",
 ]
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
@@ -24,4 +22,4 @@ testpaths = ["tests"]
 include = ["poe2bot*"]
 
 [tool.setuptools.package-data]
-poe2bot = ["assets/goatfilter/*"]
+poe2bot = ["assets/goatfilter/*", "web/static/*"]
