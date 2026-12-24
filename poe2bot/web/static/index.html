@@ -71,7 +71,7 @@
           <th data-sort="c2h" title="Last 2 hours against the 24 hours before them">2h</th>
           <th data-sort="cday" title="Last 24 hours against the 24 hours before">24h</th>
           <th data-sort="cweek" title="Last 24 hours against the same day a week earlier">7d</th>
-          <th data-sort="vol_med" title="Median value traded per hour over the last day, in divine">Traded / h</th>
+          <th data-sort="vol_med" id="th-vol" title="Median value traded per hour over the last day, in Divine Orbs">Traded / h</th>
           <th data-sort="volx" title="Latest hour's traded value against its own daily median">Vol ×</th>
           <th data-sort="askx" title="Units on offer against their own daily median. Low = supply drying up">On offer ×</th>
           <th class="l">48 hours</th>
@@ -108,7 +108,7 @@
   <details class="table-view">
     <summary>Show the data as a table</summary>
     <div class="table-scroll short"><table id="detail-table"><thead><tr>
-      <th class="l">Hour</th><th>Price</th><th>Traded (div)</th><th>On offer</th><th>Bids (div)</th>
+      <th class="l">Hour</th><th id="dt-price">Price</th><th id="dt-vol">Traded</th><th>On offer</th><th id="dt-bid">Bids</th>
     </tr></thead><tbody></tbody></table></div>
   </details>
   <div id="tip" class="tip" hidden></div>
