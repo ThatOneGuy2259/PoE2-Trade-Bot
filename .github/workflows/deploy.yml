@@ -36,9 +36,16 @@ jobs:
           test -f "$ENV_FILE" || { echo "::error::env file not found at $ENV_FILE (set repo variable POE2BOT_ENV_FILE)"; exit 1; }
           docker volume create poe2bot-data >/dev/null
           docker rm -f poe2bot >/dev/null 2>&1 || true
+          # The portal port is published on the box's loopback only: nothing outside the
+          # box can reach it until a reverse proxy or tunnel on the box points at it
+          # (see DEPLOY.md, "Putting the portal on the internet").
           docker run -d --name poe2bot \
             --env-file "$ENV_FILE" \
             -e DB_PATH=/data/poe2bot.db \
+            -e MARKET_DB_PATH=/data/market.db \
+            -e PORTAL_HOST=0.0.0.0 \
+            -e PORTAL_PORT=8787 \
+            -p 127.0.0.1:8787:8787 \
             -v poe2bot-data:/data \
             --restart unless-stopped \
             poe2bot
@@ -54,3 +61,7 @@ jobs:
           if [ "$status" != "running" ]; then
             echo "::error::poe2bot is not running after deploy (status=$status)"; exit 1
           fi
+          # The portal answers as soon as the process is up (while history loads it reports
+          # "backfilling"), so this also proves the market core started.
+          docker exec poe2bot python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8787/api/status', timeout=10).read().decode()[:300])" \
+            || { echo "::error::portal did not answer on 127.0.0.1:8787"; exit 1; }

@@ -1,169 +1,134 @@
+"""One process: the market core, the Discord bot and the web portal.
+
+    python -m poe2bot.main             run everything (needs DISCORD_TOKEN)
+    python -m poe2bot.main --preview   no Discord: load the market and print what the bot
+                                       would post for the newest hour
+    python -m poe2bot.portal           market core and portal only
+"""
 from __future__ import annotations
-import asyncio, logging, os, sys, time
+import asyncio
+import logging
+import os
+import sys
 from collections.abc import Mapping
 import aiohttp
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from .config import Settings
-from .store import Store
-from .models import LiquidityTier
-from .sources.poe2scout import Poe2ScoutClient
-from .bot import LeagueService, ItemService, build_bot
+from .bot import build_bot
+from .cards import hourly_post, summary_embed
+from .config import Settings, user_agent
 from .lootfilter.client import PoeFilterClient
-from .scheduler import poll_once
-from .detector.engine import DetectConfig
-from .health import CircuitBreaker, ping_dead_man
-from .alerts import format_alert_lines, format_digest
-from .signals import to_currencies
-from .arbitrage.job import DEFAULTS as ARB_DEFAULTS, run_arb_scan
-from .arbitrage.policy import AlertPolicy
-from .dashboard import Dashboard, Dispatcher
+from .lootfilter.pricing import FilterPrices
+from .market.catalog import Catalog
+from .market.feed import ExchangeFeed
+from .market.service import MarketService
+from .market.store import MarketStore
+from .notifier import Notifier, active_league
+from .prefs import Prefs, migrate_legacy
+from .sources.poe2scout import Poe2ScoutClient
+from .web.server import PortalConfig, start_portal
 
 log = logging.getLogger("poe2bot.main")
 
 
 async def amain(env: Mapping[str, str]) -> None:
     settings = Settings.from_env(env)
-    store = await Store.open(settings.db_path)
+    store = MarketStore(settings.market_db_path)
+    prefs = Prefs(store)
+    migrate_legacy(prefs, settings.legacy_db_path, settings.alert_channel_id)
     session = aiohttp.ClientSession()
-    client = Poe2ScoutClient(session, settings.poe2scout_ua)
-    filter_client = PoeFilterClient(session, settings.poe2scout_ua)
-    league_service = LeagueService(client)
-    item_service = ItemService(store)
-    breaker = CircuitBreaker()
-    cfg = DetectConfig()
-
-    # run_poll is defined before build_bot so /pollnow can trigger it on demand. It closes
-    # over `notify` (assigned just below) by name — resolved at call time, never at startup.
-    # The lock serializes every poll (scheduled, manual /pollnow, and the on_ready startup
-    # poll) so two can't interleave their read-modify-write over the shared SQLite connection.
-    poll_lock = asyncio.Lock()
-
-    scheduler = AsyncIOScheduler()
-
-    arb_policy = AlertPolicy()
-
-    # Declared before run_poll/arb_job since both reference it (arb_job mutates it via
-    # nonlocal; run_poll reads it for the post-poll Status refresh).
-    arb_failures = 0
-
-    dash = Dashboard(None, store, settings.alert_channel_id)   # bot set just after build_bot
-    dispatcher = Dispatcher(dash, store)
-    notify = dispatcher.handle
-
-    async def run_poll() -> int:
-        async with poll_lock:
-            n = await poll_once(store, client, cfg, int(time.time()), breaker, notify)
-        await dispatcher.refresh_status(
-            fired=n, last_poll_ts=int(time.time()),
-            breaker=("open" if breaker.is_open else "ok"), arb_failures=arb_failures)
-        return n
-
-    async def run_arb(force: bool = False):
-        return await run_arb_scan(store, client, arb_policy, notify, force=force)
-
-    async def arb_job():
-        nonlocal arb_failures
+    runner = None
+    bot = None
+    try:
+        ua = settings.user_agent
+        service = MarketService(store, ExchangeFeed(session, ua), Catalog(store, session, ua),
+                                backfill_hours=settings.backfill_hours,
+                                include_hardcore=settings.include_hardcore)
+        bot = build_bot(service, prefs, settings,
+                        filter_client=PoeFilterClient(session, ua),
+                        filter_prices=FilterPrices(Poe2ScoutClient(session, ua)))
+        notifier = Notifier(bot, service, prefs, portal_url=settings.portal_url,
+                            dead_man_url=settings.dead_man_url, session=session)
+        bot.notifier = notifier
+        service.add_listener(notifier.on_hour)
+        if settings.portal_enabled:
+            runner = await start_portal(
+                service, settings.portal_host, settings.portal_port,
+                PortalConfig(trusted_hops=settings.portal_trusted_hops,
+                             rate_per_min=settings.portal_rate_per_min))
+            log.info("portal listening on http://%s:%s", settings.portal_host,
+                     settings.portal_port)
+        # The three loops live and die together: if one stops, the process exits and the
+        # container's restart policy brings all of it back.
+        tasks = [asyncio.create_task(service.run(), name="market"),
+                 asyncio.create_task(notifier.run(), name="notifier"),
+                 asyncio.create_task(bot.start(settings.discord_token), name="discord")]
         try:
-            await run_arb()
-            arb_failures = 0
-        except Exception as e:
-            arb_failures += 1
-            log.warning("arb scan failed (%d consecutive): %s", arb_failures, e)
-            if arb_failures % 3 == 0:   # health channel at every 3rd consecutive failure
-                await notify({"health": f"arb scan failing ({arb_failures} consecutive): {e}"})
-        await dispatcher.refresh_status(breaker=("open" if breaker.is_open else "ok"),
-                                        arb_failures=arb_failures)
-
-    bot = build_bot(store, league_service, item_service, settings, run_poll,
-                    filter_client=filter_client, scout_client=client,
-                    arb_now=lambda: run_arb(force=True), scheduler=scheduler,
-                    dashboard=dispatcher)
-    dash.attach_bot(bot)   # synchronously, immediately after build_bot — no await between
-
-    async def poll_job():
-        await run_poll()
-        await ping_dead_man(session, settings.dead_man_url)
-
-    async def prune_job():
-        await store.prune(int(time.time()))
-
-    # The immediate first poll happens in on_ready (after the gateway connects), so the
-    # recurring scheduler job is a plain interval — its first run is one interval out.
-    scheduler.add_job(poll_job, "interval", minutes=settings.poll_interval_min)
-    scheduler.add_job(prune_job, "interval", hours=24)
-    arb_interval = int(await store.get_setting("arb_interval_min")
-                       or ARB_DEFAULTS["arb_interval_min"])
-    scheduler.add_job(arb_job, "interval", minutes=arb_interval, id="arb")
-    scheduler.start()
-    try:
-        await bot.start(settings.discord_token)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                log.error("%s loop stopped", task.get_name())
+                task.result()                      # re-raise whatever ended it
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     finally:
+        if bot is not None and not bot.is_closed():
+            await bot.close()
+        if runner is not None:
+            await runner.cleanup()
         await session.close()
-        await store.close()
+        store.close()
 
 
-async def _stdout_notify(payload):
-    if isinstance(payload, dict) and "digest" in payload:
-        icon = "📈" if payload["kind"] == "jumps" else "📉"
-        print(f"\n{icon} {payload['kind'].upper()} ({len(payload['digest'])})")
-        print(format_digest(payload["digest"], payload.get("mode", "exalt")))
-    elif isinstance(payload, dict):
-        kind = "health" if "health" in payload else "overflow"
-        print(f"  [{kind}] {payload}")
-    else:
-        title, body = format_alert_lines(payload)
-        print(f"\n{title}\n{body}\n")
+def _print_embed(embed) -> None:
+    data = embed.to_dict()
+    print(f"# {data.get('title', '')}")
+    print(data.get("description", ""))
+    for f in data.get("fields", []):
+        print(f"\n[{f['name']}]\n{f['value']}")
+    if data.get("footer"):
+        print(f"\n({data['footer']['text']})")
 
 
-async def run_once(env: Mapping[str, str], league: str | None = None) -> None:
-    """Dry run: one real poll against live poe2scout, alerts printed to stdout.
-
-    Requires NO Discord credentials — it exercises fetch -> normalize -> store -> detect
-    -> alert formatting against the real API. On a cold ledger no alerts fire (detection
-    needs a baseline); the summary proves ingestion works end to end.
-    """
-    db_path = env.get("DB_PATH", "./poe2bot.db")
-    ua = env.get("POE2SCOUT_UA", "poe2bot/0.1 (contact: unset)")
-    store = await Store.open(db_path)
-    session = aiohttp.ClientSession()
-    client = Poe2ScoutClient(session, ua)
-    breaker = CircuitBreaker()
-    cfg = DetectConfig()
+async def preview(env: Mapping[str, str]) -> None:
+    """Dry run without Discord credentials: bring the market up to date and print the
+    hourly post and the pinned summary as they would be sent."""
+    store = MarketStore(env.get("MARKET_DB_PATH", "./market.db"))
     try:
-        league = league or await store.get_setting("league") or await client.get_current_league()
-        if not league:
-            print("Could not determine a league from poe2scout.")
-            return
-        await store.set_setting("league", league)
-        n = await poll_once(store, client, cfg, int(time.time()), breaker, _stdout_notify)
-        divine = float(await store.get_setting("anchor_divine") or "1.0")
-        chaos_divine = float(await store.get_setting("anchor_chaos_divine") or "1.0")
-        cur = await store._db.execute(
-            "SELECT name, price_exalt, liq_tier, volume FROM obs "
-            "WHERE src_ts=(SELECT MAX(src_ts) FROM obs) ORDER BY price_exalt DESC LIMIT 5")
-        rows = await cur.fetchall()
-        this_poll = await (await store._db.execute(
-            "SELECT COUNT(*) c FROM obs WHERE src_ts=(SELECT MAX(src_ts) FROM obs)")).fetchone()
-        tot = await (await store._db.execute("SELECT COUNT(*) c FROM obs")).fetchone()
-        print(f"\nLeague: {league}")
-        print(f"Items ingested this poll: {this_poll['c']} (total ledger rows: {tot['c']}), alerts fired: {n}")
-        print("Top items by price (Exalted / Divine / Chaos):")
-        for r in rows:
-            px, pdiv, pchaos = to_currencies(r["price_exalt"], divine, chaos_divine)
-            tier = LiquidityTier(r["liq_tier"]).name
-            flag = " ⚠low-liq" if tier == "LOW" else ""
-            print(f"  {r['name']:<26} {px:>14,.4g} ex | {pdiv:>10,.4g} div | {pchaos:>12,.4g} chaos"
-                  f"   [{tier}{flag}] vol/day={(r['volume'] or 0):,.0f}")
-        if n == 0:
-            print("\n(0 alerts is expected on a cold ledger — the detector needs a stored "
-                  "baseline before it can flag a move. Run the bot continuously to build one.)")
+        async with aiohttp.ClientSession() as session:
+            ua = user_agent(env)
+            service = MarketService(store, ExchangeFeed(session, ua),
+                                    Catalog(store, session, ua),
+                                    backfill_hours=int(env.get("BACKFILL_HOURS", "200")))
+            await service.start()
+            league = active_league(service, Prefs(store))
+            snap = service.snapshot(league) if league else None
+            if snap is None:
+                print(f"No market data: {service.status}")
+                return
+            url = (env.get("PORTAL_URL") or "").rstrip("/") or None
+            post = hourly_post(snap, snap["hour"], portal_url=url)
+            print("=== hourly post ===")
+            if post is None:
+                print("(nothing worth posting this hour)")
+            else:
+                _print_embed(post.embed)
+                if post.big:
+                    print(f"\nping headline: {post.headline()}")
+            print("\n=== pinned summary ===")
+            _print_embed(summary_embed(snap, service.status, portal_url=url))
     finally:
-        await session.close()
-        await store.close()
+        store.close()
 
 
 if __name__ == "__main__":
-    if "--once" in sys.argv:
-        asyncio.run(run_once(os.environ))
-    else:
-        asyncio.run(amain(os.environ))
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        if "--preview" in sys.argv:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            asyncio.run(preview(os.environ))
+        else:
+            asyncio.run(amain(os.environ))
+    except KeyboardInterrupt:
+        pass
