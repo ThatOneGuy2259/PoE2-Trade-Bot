@@ -107,7 +107,7 @@ def setup_text(service: MarketService, prefs: Prefs, portal_url: str | None) -> 
         pings = (f"<@&{prefs.ping_role_id}> is pinged when a deep-market item moves "
                  f"{prefs.ping_pct:g}% or more")
     else:
-        pings = "off. Hourly posts arrive silently"
+        pings = "off. The market message is edited silently"
     return (f"**Channel:** {channel}\n"
             f"**League:** {league or 'waiting for data'} (tracked: {tracked})\n"
             f"**Pings:** {pings}\n"
@@ -315,11 +315,11 @@ def build_bot(service: MarketService, prefs: Prefs, settings=None, *,
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
     @app_commands.describe(
-        channel="Where the hourly post and the pinned summary go",
+        channel="Where the market message goes",
         league="Which league to report on",
         ping_role="Role to mention on big deep-market moves",
         ping_percent="How big a move earns a ping (default 25)",
-        stop_pings="Turn pings off; hourly posts stay, silently")
+        stop_pings="Turn pings off; the market message still updates")
     @app_commands.autocomplete(league=_league_autocomplete)
     async def setup_cmd(interaction: discord.Interaction,
                         channel: discord.TextChannel | None = None,

@@ -1,6 +1,6 @@
-"""Delivers the market to Discord: one post per market hour (silent unless a ping is
-warranted), one pinned summary that is edited in place, and a notice when GGG's feed
-goes quiet.
+"""Delivers the market to Discord: one message that is edited in place every hour (the
+hour's moves, the day's movers, arbitrage), a one-line ping for big moves when a ping
+role is set, and a notice when GGG's feed goes quiet.
 
 MarketService calls `on_hour` from its feed loop; that only queues the hour, so a slow or
 disconnected Discord can never hold up ingestion or the portal. `run` does the talking.
@@ -12,7 +12,7 @@ import logging
 import time
 import aiohttp
 import discord
-from .cards import hourly_post, link_view, portal_link, summary_embed
+from .cards import link_view, ping_headline, portal_link, summary_embed
 from .market.feed import HOUR, hour_floor
 from .market.service import MarketService
 from .prefs import Prefs
@@ -91,7 +91,7 @@ class Notifier:
         league = active_league(self._service, self._prefs)
         return self._service.snapshot(league) if league else None
 
-    # ------------------------------------------------------------------ hourly post
+    # ------------------------------------------------------------------ each hour
     async def handle_hour(self, hour: int) -> None:
         async with self._lock:
             channel = await self._channel()
@@ -109,7 +109,7 @@ class Notifier:
                 # Only the newest completed hour is news. After downtime the service works
                 # through the backlog; those hours are recorded, not announced.
                 if hour >= hour_floor(self._clock()) - HOUR:
-                    await self._post_hour(channel, snap, hour)
+                    await self._ping(channel, snap, hour)
                 self._prefs.last_posted_hour = hour
             await self._refresh_summary(channel, snap)
 
@@ -124,26 +124,21 @@ class Notifier:
             return None
         return discord.File(io.BytesIO(png), filename=name) if png else None
 
-    async def _post_hour(self, channel, snap: dict, hour: int) -> None:
-        if hourly_post(snap, hour) is None:
-            return
-        file = await self._picture(f"hour-{hour}.png", lambda: self._renderer.hourly(snap, hour))
-        post = hourly_post(snap, hour, portal_url=self._portal_url,
-                           ping_pct=self._prefs.ping_pct,
-                           picture=file.filename if file else None)
+    async def _ping(self, channel, snap: dict, hour: int) -> None:
+        """An edit cannot notify anyone, so a big move gets one short line for the ping
+        role. It replaces the previous line: the channel never holds more than one."""
         role = self._prefs.ping_role_id
-        loud = bool(role and post.big)
-        kwargs: dict = {"embed": post.embed, "silent": not loud}
-        if file is not None:
-            kwargs["file"] = file
-        view = link_view("Open portal", portal_link(self._portal_url, snap["league"]))
-        if view is not None:
-            kwargs["view"] = view
-        if loud:
-            kwargs["content"] = f"<@&{role}> {post.headline()}"[:2000]
-            kwargs["allowed_mentions"] = discord.AllowedMentions(
-                everyone=False, users=False, roles=[discord.Object(id=role)])
-        await channel.send(**kwargs)
+        headline = ping_headline(snap, hour, self._prefs.ping_pct) if role else None
+        if not headline:
+            return
+        previous = self._prefs.ping_anchor
+        message = await channel.send(
+            f"<@&{role}> {headline}"[:2000],
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=False, roles=[discord.Object(id=role)]))
+        self._prefs.ping_anchor = (channel.id, message.id)
+        if previous:
+            await self._delete(*previous)
 
     # ------------------------------------------------------------------ pinned summary
     async def refresh_summary(self) -> None:

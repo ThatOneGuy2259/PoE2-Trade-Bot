@@ -96,19 +96,22 @@ def _setup(prefs, snap=None, now=None, **kw):
     return n, channel, svc, clock
 
 
-def _posts(channel):
-    """Hourly posts: everything sent except the pinned summary and notices."""
-    return [m for m in channel.sent if m.kwargs.get("embed") is not None
-            and not m.kwargs["embed"].title.startswith("PoE2 market")]
+def _summary(channel, prefs):
+    return channel.messages[prefs.summary_anchor[1]]
 
 
-async def test_hour_is_posted_silently_without_a_ping_role(prefs):
+def _pings(channel):
+    return [m for m in channel.sent if m.kwargs["content"] and not m.deleted]
+
+
+async def test_the_hours_moves_go_into_the_one_message(prefs):
     n, channel, _, _ = _setup(prefs, portal_url="https://m.example")
     await n.handle_hour(T0)
-    (post,) = _posts(channel)
-    assert post.kwargs["silent"] is True and post.kwargs["content"] is None
-    assert "allowed_mentions" not in post.kwargs
-    assert post.kwargs["view"].children[0].url == "https://m.example/?league=Big%20League"
+    (only,) = channel.sent
+    assert only is _summary(channel, prefs) and only.kwargs["silent"] is True
+    assert only.kwargs["content"] is None and "allowed_mentions" not in only.kwargs
+    assert "Ezomyte Key" in only.kwargs["embed"].description
+    assert only.kwargs["view"].children[0].url == "https://m.example/?league=Big%20League"
     assert prefs.last_posted_hour == T0
 
 
@@ -116,39 +119,55 @@ async def test_big_move_pings_the_role_and_only_the_role(prefs):
     prefs.ping_role_id = 900
     n, channel, _, _ = _setup(prefs)
     await n.handle_hour(T0)
-    (post,) = _posts(channel)
-    assert post.kwargs["silent"] is False
-    assert post.kwargs["content"] == "<@&900> ▲ Ezomyte Key +43%"
-    am = post.kwargs["allowed_mentions"]
+    (ping,) = _pings(channel)
+    assert ping.kwargs["content"] == "<@&900> ▲ Ezomyte Key +43%" and "embed" not in ping.kwargs
+    am = ping.kwargs["allowed_mentions"]
     assert [r.id for r in am.roles] == [900] and am.everyone is False and am.users is False
+    assert len(channel.sent) == 2
+
+
+async def test_a_new_ping_replaces_the_previous_one(prefs):
+    prefs.ping_role_id = 900
+    n, channel, svc, clock = _setup(prefs)
+    await n.handle_hour(T0)
+    (first,) = _pings(channel)
+    svc.snap = make_snapshot(hour=T0 + HOUR, signals=[signal("Next Thing", 0.6, hour=T0 + HOUR)])
+    clock[0] += HOUR
+    await n.handle_hour(T0 + HOUR)
+    (second,) = _pings(channel)
+    assert first.deleted and "Next Thing" in second.kwargs["content"]
+    assert prefs.ping_anchor == (CHANNEL, second.id)
+    assert len([m for m in channel.sent if not m.deleted]) == 2      # the message and one ping
 
 
 async def test_small_moves_stay_silent_even_with_a_role(prefs):
     prefs.ping_role_id, prefs.ping_pct = 900, 50.0
     n, channel, _, _ = _setup(prefs)
     await n.handle_hour(T0)
-    (post,) = _posts(channel)
-    assert post.kwargs["silent"] is True and post.kwargs["content"] is None
+    assert _pings(channel) == [] and len(channel.sent) == 1
 
 
-async def test_an_hour_is_announced_once(prefs):
+async def test_an_hour_is_pinged_once(prefs):
+    prefs.ping_role_id = 900
     n, channel, _, _ = _setup(prefs)
     await n.handle_hour(T0)
     await n.handle_hour(T0)                              # restart, reconnect, duplicate event
-    assert len(_posts(channel)) == 1
+    assert len(_pings(channel)) == 1 and len(channel.sent) == 2
 
 
-async def test_backlog_hours_are_recorded_but_not_announced(prefs):
+async def test_backlog_hours_are_recorded_but_not_pinged(prefs):
+    prefs.ping_role_id = 900
     n, channel, _, _ = _setup(prefs, now=T0 + 5 * HOUR)  # catching up after downtime
     await n.handle_hour(T0)
-    assert _posts(channel) == [] and prefs.last_posted_hour == T0
-    assert len(channel.sent) == 1                        # the summary is still brought up to date
+    assert _pings(channel) == [] and prefs.last_posted_hour == T0
+    assert len(channel.sent) == 1                        # the message is still brought up to date
 
 
-async def test_quiet_hour_posts_nothing_but_refreshes_summary(prefs):
+async def test_quiet_hour_sends_nothing_new(prefs):
+    prefs.ping_role_id = 900
     n, channel, _, _ = _setup(prefs, snap=make_snapshot(signals=[signal("Thin", 0.9, sev=1)]))
     await n.handle_hour(T0)
-    assert _posts(channel) == [] and len(channel.sent) == 1
+    assert len(channel.sent) == 1
 
 
 async def test_summary_is_pinned_once_then_edited_in_place(prefs):
@@ -253,7 +272,7 @@ async def test_run_waits_for_login_then_delivers(prefs):
     finally:
         mod.asyncio.sleep = keep
         task.cancel()
-    assert prefs.last_posted_hour == T0 and len(_posts(channel)) == 1 and calls["n"] == 2
+    assert prefs.last_posted_hour == T0 and len(channel.sent) == 1 and calls["n"] == 2
 
 
 async def test_loading_history_is_not_reported_as_a_late_feed(prefs):
@@ -308,10 +327,10 @@ async def test_end_to_end_real_service_to_channel(tmp_path):
     assert heard == [newest] and p.last_posted_hour == newest
     snap = svc.snapshot()
     kinds = {s["liq"] for s in snap["signals"] if s["hour"] == newest}
-    posts = _posts(channel)
     if "high" in kinds:                                  # item 0 doubled: a deep-market rise
-        assert len(posts) == 1 and "Thing 0" in posts[0].kwargs["embed"].description
-        assert posts[0].kwargs["content"].startswith("<@&900> ▲ Thing 0")
+        (ping,) = _pings(channel)
+        assert ping.kwargs["content"].startswith("<@&900> ▲ Thing 0")
+        assert "Thing 0" in _summary(channel, p).kwargs["embed"].description
     assert p.summary_anchor is not None
     row = svc.item_row(LEAGUE, ITEMS[0])
     detail = svc.item_detail(LEAGUE, ITEMS[0])

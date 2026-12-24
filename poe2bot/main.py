@@ -13,7 +13,7 @@ import sys
 from collections.abc import Mapping
 import aiohttp
 from .bot import build_bot
-from .cards import hourly_post, summary_embed
+from .cards import ping_headline, summary_embed
 from .config import Settings, user_agent
 from .lootfilter.client import PoeFilterClient
 from .lootfilter.pricing import FilterPrices
@@ -95,7 +95,7 @@ def _print_embed(embed) -> None:
 
 async def preview(env: Mapping[str, str]) -> None:
     """Dry run without Discord credentials: bring the market up to date and print the
-    hourly post and the pinned summary as they would be sent."""
+    market message as it would be sent."""
     store = MarketStore(env.get("MARKET_DB_PATH", "./market.db"))
     try:
         async with aiohttp.ClientSession() as session:
@@ -110,16 +110,11 @@ async def preview(env: Mapping[str, str]) -> None:
                 print(f"No market data: {service.status}")
                 return
             url = (env.get("PORTAL_URL") or "").rstrip("/") or None
-            post = hourly_post(snap, snap["hour"], portal_url=url)
-            print("=== hourly post ===")
-            if post is None:
-                print("(nothing worth posting this hour)")
-            else:
-                _print_embed(post.embed)
-                if post.big:
-                    print(f"\nping headline: {post.headline()}")
-            print("\n=== pinned summary ===")
+            print("=== market message ===")
             _print_embed(summary_embed(snap, service.status, portal_url=url))
+            headline = ping_headline(snap, snap["hour"])
+            if headline:
+                print(f"\nping headline: {headline}")
     finally:
         store.close()
 

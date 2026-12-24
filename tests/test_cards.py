@@ -1,4 +1,5 @@
-from poe2bot.cards import (ARB_STEADY_H, DISCLAIMER, LINES, TABLE_W, about_embed, arb_embed, hourly_post,
+from poe2bot.cards import (ARB_STEADY_H, DISCLAIMER, LINES, TABLE_W, about_embed, arb_embed, hour_moves,
+                           ping_headline,
                            money, movers_embed, num, pct, portal_link, price_embed,
                            summary_embed)
 from poe2bot.market.feed import HOUR
@@ -30,63 +31,63 @@ def test_portal_link_encodes_league_and_item():
         "#item=Metadata%2FItems%2FX")
 
 
-def test_hourly_post_is_none_when_nothing_deep_moved():
+def test_only_this_hours_deep_price_moves_count():
     quiet = make_snapshot(signals=[signal("Thin Thing", 0.9, sev=1),
                                    signal("Medium Thing", 0.5, sev=2),
                                    signal("Old Move", 0.5, hour=T0 - HOUR),
                                    signal("Supply", 0.5, family="supply")])
-    assert hourly_post(quiet, T0) is None
+    assert hour_moves(quiet, T0) == ([], []) and ping_headline(quiet, T0) is None
+    d = summary_embed(quiet, {"next_at": 0}).description
+    assert "this hour" not in d and "Thin Thing" not in d and "Old Move" not in d
 
 
-def test_hourly_post_lines_show_direction_size_and_reference():
+def test_summary_carries_the_hours_moves_with_direction_size_and_reference():
     snap = make_snapshot(signals=[
         signal("Ezomyte Key", 0.43, price=3.12, vol_x=3.2, icon="https://web.poecdn.com/i.png"),
         signal("Seraph's Heart", -0.42, price=27.8, again=True),
         signal("Small Rise", 0.15)])
-    post = hourly_post(snap, T0, portal_url="https://m.example")
-    e = post.embed
-    assert e.title == "▲ 2 rising · ▼ 1 falling"
+    e = summary_embed(snap, {"next_at": 0}, portal_url="https://m.example")
     d = plain(e.description)
-    assert f"<t:{T0}:t> – <t:{T0 + HOUR}:t>" in d and "24h average" in d
+    assert "▲ 2 rising · ▼ 1 falling this hour, against the 24h average" in d
     assert "Ezomyte Key           +43%   2.18d →   3.12d !" in d      # ! = heavy volume
     assert "Seraph's Heart        -42%   47.9d →   27.8d\n" in d
-    assert d.index("Ezomyte Key") < d.index("Small Rise") < d.index("Seraph's Heart")
+    assert d.index("Rising this hour") < d.index("Ezomyte Key") < d.index("Small Rise") \
+        < d.index("Falling this hour") < d.index("Seraph's Heart") < d.index("Top gainers")
     assert "\x1b[32m  +43%\x1b[0m" in e.description and "\x1b[31m  -42%\x1b[0m" in e.description
     assert max(len(ln) for ln in d.splitlines() if "→" in ln) <= TABLE_W
-    assert e.description.count("```") % 2 == 0
-    assert e.thumbnail.url == "https://web.poecdn.com/i.png"
-    assert "Big League" in e.footer.text and "volume at least 2×" in e.footer.text
-    assert [s["name"] for s in post.big] == ["Ezomyte Key", "Seraph's Heart"]   # >= 25%
-    assert post.headline() == "▲ Ezomyte Key +43% · ▼ Seraph's Heart −42%"
+    assert e.description.count("```") % 2 == 0 and "volume at least 2×" in e.footer.text
+    assert ping_headline(snap, T0) == "▲ Ezomyte Key +43% · ▼ Seraph's Heart −42%"   # >= 25%
+    assert ping_headline(snap, T0, 50) is None
+    pic = summary_embed(snap, {"next_at": 0}, picture="s.png")
+    assert "2 rising" in pic.description and "```" not in pic.description
 
 
-def test_hourly_post_caps_each_list_and_counts_the_rest():
-    snap = make_snapshot(signals=[signal(f"Riser {i}", 0.2 + i / 100) for i in range(8)])
-    post = hourly_post(snap, T0, portal_url="https://m.example", ping_pct=26)
-    lines = [ln for ln in plain(post.embed.description).splitlines() if ln.startswith("Riser")]
-    assert len(lines) == LINES
-    assert "+3 more rising on the portal" in post.embed.description
-    assert "on the portal" not in hourly_post(snap, T0).embed.description   # no portal: no promise
-    assert len(post.big) == 2 and len(post.embed.description) <= 4096
+def test_summary_caps_each_list_and_counts_the_rest():
+    snap = make_snapshot(signals=[signal(f"Riser {i}", 0.2 + i / 100) for i in range(8)]
+                         + [signal(f"Faller {i}", -0.2 - i / 100) for i in range(8)],
+                         items=[item_row(f"i/{i}", f"Item {i}", cday=(i - 6) / 10) for i in range(13)],
+                         routes=[route(f"R{i}", streak=5) for i in range(3)])
+    e = summary_embed(snap, {"next_at": 0}, portal_url="https://m.example")
+    lines = [ln for ln in plain(e.description).splitlines() if ln.startswith("Riser")]
+    assert len(lines) == LINES and "+3 more rising on the portal" in e.description
+    assert "on the portal" not in summary_embed(snap, {"next_at": 0}).description
+    assert len(e.description) < 4096 and e.description.count("```") % 2 == 0
+    assert ping_headline(snap, T0, 26).count("Riser") + ping_headline(snap, T0, 26).count("Faller") == 3
+    assert ping_headline(snap, T0, 26).endswith("+1 more")
 
 
-def test_hourly_post_escapes_names_from_the_feed():
+def test_summary_escapes_names_from_the_feed():
     snap = make_snapshot(signals=[signal("``` @all `x`", 0.5)])
-    d = hourly_post(snap, T0).embed.description
-    assert d.count("```") == 2 and "''' @all 'x'" in d          # cannot close the code block
+    d = summary_embed(snap, {"next_at": 0}).description
+    assert d.count("```") % 2 == 0 and "''' @all 'x'" in d     # cannot close the code block
 
 
-def test_arbitrage_is_mentioned_once_when_a_route_reaches_three_hours():
+def test_arbitrage_shows_once_a_route_has_held_three_hours():
     assert ARB_STEADY_H == 3
-    fresh = make_snapshot(routes=[route(streak=2)])
-    assert hourly_post(fresh, T0) is None
-    steady = make_snapshot(routes=[route(streak=3), route("Old Route", streak=9)])
-    post = hourly_post(steady, T0)
-    d = plain(post.embed.description)
-    assert post.embed.title == "Arbitrage holding steady" and not post.big
-    assert "held for 3 hours now" in d
+    fresh = summary_embed(make_snapshot(routes=[route(streak=2)]), {"next_at": 0})
+    assert "Arbitrage" not in fresh.description
+    d = plain(summary_embed(make_snapshot(routes=[route(streak=3)]), {"next_at": 0}).description)
     assert "  +16%  held 3h\n  1d → 300ex → 2.7 Orb of Annulment → 1.16d" in d
-    assert "Old Route" not in d
 
 
 def test_summary_shows_rates_movers_routes_and_next_update():

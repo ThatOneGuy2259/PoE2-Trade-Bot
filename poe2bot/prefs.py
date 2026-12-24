@@ -84,6 +84,19 @@ class Prefs:
         self._set("discord_summary_msg", f"{value[0]}:{value[1]}" if value else None)
 
     @property
+    def ping_anchor(self) -> tuple[int, int] | None:
+        """(channel id, message id) of the last ping line, so the next one replaces it."""
+        raw = self._store.get_meta("discord_ping_msg")
+        if not raw or ":" not in raw:
+            return None
+        channel, message = raw.split(":", 1)
+        return int(channel), int(message)
+
+    @ping_anchor.setter
+    def ping_anchor(self, value: tuple[int, int] | None) -> None:
+        self._set("discord_ping_msg", f"{value[0]}:{value[1]}" if value else None)
+
+    @property
     def feed_stale_since(self) -> int:
         """Non-zero while a 'feed is stale' notice is outstanding."""
         return self._int("discord_feed_stale_since") or 0
