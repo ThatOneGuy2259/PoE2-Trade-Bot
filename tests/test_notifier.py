@@ -318,7 +318,7 @@ async def test_end_to_end_real_service_to_channel(tmp_path):
     assert price_embed(snap, row, detail["signals"]).title == "Thing 0"
     for window in ("2h", "24h", "7d"):
         for depth in ("deep", "busy", "all"):
-            assert movers_embed(snap, window, depth).fields
+            assert "```ansi" in movers_embed(snap, window, depth).description
     assert arb_embed(snap).title
     assert any(i.basetype == "Divine Orb" for i in market_priced_items(snap))
     store.close()
