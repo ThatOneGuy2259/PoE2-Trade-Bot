@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 import aiohttp
 from PIL import Image, ImageDraw, ImageFont
-from .cards import (LINES, _SHORT, _ranked, _tpct, _unit, hourly_parts, num, steady_routes)
+from .cards import (LINES, _SHORT, _ranked, _tpct, _unit, hour_moves, num, steady_routes)
 
 log = logging.getLogger("poe2bot.render")
 
@@ -323,30 +323,22 @@ def _urls(snap: dict, sections: list[_Section]) -> set[str]:
 
 
 def summary_sections(snap: dict) -> list[_Section]:
-    ranked = sorted(_ranked(snap, "cday", ("high", "med")), key=lambda r: r["cday"])
-    gainers = [r for r in reversed(ranked) if r["cday"] > 0.005][:LINES]
-    losers = [r for r in ranked if r["cday"] < -0.005][:LINES]
-    out = [_Section("Divine Orb rate", "rates", [None]),
-           _Section("Top gainers · 24h", "rank", gainers),
-           _Section("Top losers · 24h", "rank", losers)]
-    routes = steady_routes(snap)
-    if routes:
-        out.append(_Section("Arbitrage · holding 3h or longer", "route", routes))
-    return out
-
-
-def hourly_sections(snap: dict, hour: int) -> list[_Section]:
-    rising, falling, routes = hourly_parts(snap, hour)
-    out = []
-    for title, group, what in (("Rising", rising, "rising"), ("Falling", falling, "falling")):
+    out = [_Section("Divine Orb rate", "rates", [None])]
+    rising, falling = hour_moves(snap, snap["hour"])
+    for title, group, what in (("Rising this hour", rising, "rising"),
+                               ("Falling this hour", falling, "falling")):
         if group:
             hidden = len(group) - LINES
             out.append(_Section(f"{title} · vs 24h average", "move", group[:LINES],
                                 f"+{hidden} more {what}" if hidden > 0 else None))
+    ranked = sorted(_ranked(snap, "cday", ("high", "med")), key=lambda r: r["cday"])
+    gainers = [r for r in reversed(ranked) if r["cday"] > 0.005][:LINES]
+    losers = [r for r in ranked if r["cday"] < -0.005][:LINES]
+    out += [_Section("Top gainers · 24h", "rank", gainers),
+            _Section("Top losers · 24h", "rank", losers)]
+    routes = steady_routes(snap)
     if routes:
-        hidden = len(routes) - 2
-        out.append(_Section("Arbitrage · held for 3 hours now", "route", routes[:2],
-                            f"+{hidden} more routes" if hidden > 0 else None))
+        out.append(_Section("Arbitrage · holding 3h or longer", "route", routes))
     return out
 
 
@@ -365,6 +357,3 @@ class Renderer:
 
     async def summary(self, snap: dict) -> bytes | None:
         return await self._render(snap, summary_sections(snap))
-
-    async def hourly(self, snap: dict, hour: int) -> bytes | None:
-        return await self._render(snap, hourly_sections(snap, hour))

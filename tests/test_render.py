@@ -3,8 +3,7 @@ import pytest
 from PIL import Image
 from poe2bot.market.feed import HOUR
 from poe2bot.notifier import Notifier
-from poe2bot.render import (ICON_HOST, S, W, IconCache, Renderer, _draw, hourly_sections,
-                            summary_sections)
+from poe2bot.render import (ICON_HOST, S, W, IconCache, Renderer, _draw, summary_sections)
 from tests.market_helpers import T0, item_row, make_snapshot, route, signal
 from tests.test_notifier import _setup, prefs  # noqa: F401  (fixture)
 
@@ -32,19 +31,19 @@ def _png(data: bytes) -> Image.Image:
 def test_summary_and_hourly_draw_with_and_without_icons():
     snap = _snap()
     icons = {ICON: Image.new("RGBA", (78, 78), (200, 160, 40, 255))}
-    for sections in (summary_sections(snap), hourly_sections(snap, T0)):
-        assert sections
-        with_icons, without = _png(_draw(snap, sections, icons)), _png(_draw(snap, sections, {}))
-        assert with_icons.width == without.width == W * S
-        assert with_icons.height == without.height > 100 * S
-        assert with_icons.tobytes() != without.tobytes()          # the icon was really pasted
-    assert [s.kind for s in summary_sections(snap)] == ["rates", "rank", "rank", "route"]
-    assert [s.kind for s in hourly_sections(snap, T0)] == ["move", "move", "route"]
+    sections = summary_sections(snap)
+    with_icons, without = _png(_draw(snap, sections, icons)), _png(_draw(snap, sections, {}))
+    assert with_icons.width == without.width == W * S
+    assert with_icons.height == without.height > 100 * S
+    assert with_icons.tobytes() != without.tobytes()              # the icon was really pasted
+    assert [s.kind for s in sections] == ["rates", "move", "move", "rank", "rank", "route"]
+    assert [s.title for s in sections][1:3] == ["Rising this hour · vs 24h average",
+                                                "Falling this hour · vs 24h average"]
 
 
 def test_a_quiet_hour_has_nothing_to_draw():
-    assert hourly_sections(make_snapshot(), T0) == []
     empty = summary_sections(make_snapshot())                     # still draws rates + "nothing"
+    assert [s.kind for s in empty] == ["rates", "rank", "rank"]   # no "this hour" sections
     assert _png(_draw(make_snapshot(), empty, {})).width == W * S
 
 
@@ -70,17 +69,12 @@ class FakeRenderer:
             raise RuntimeError("boom")
         return b"PNG-summary"
 
-    async def hourly(self, snap, hour):
-        return b"PNG-hourly"
-
 
 async def test_notifier_attaches_pictures_and_swaps_them_on_edit(prefs):  # noqa: F811
     n, channel, svc, clock = _setup(prefs, renderer=FakeRenderer())
     await n.handle_hour(svc.snap["hour"])
-    post, summary = channel.sent
-    assert post.kwargs["file"].filename == f"hour-{T0}.png"
-    assert post.kwargs["embed"].image.url == f"attachment://hour-{T0}.png"
-    assert "```" not in post.kwargs["embed"].description
+    (summary,) = channel.sent
+    assert "```" not in summary.kwargs["embed"].description
     assert summary.kwargs["file"].filename == f"summary-{T0}.png"
     svc.snap["hour"] += HOUR
     clock[0] += HOUR

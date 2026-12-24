@@ -11,10 +11,11 @@ appears, which is as early as anyone outside GGG can see a move.
 
 **In Discord**
 
-- One post per market hour, only when a deep market moved. It arrives silently unless you
-  set a ping role, in which case moves above your chosen size mention that role.
-- One pinned summary, edited every hour: Divine rates, top gainers and losers, arbitrage
+- One market message, edited in place every hour and never reposted: Divine rates, the
+  deep markets that rose or fell this hour, the day's top gainers and losers, arbitrage
   routes that have held for three hours or more, and when the next update lands.
+- Optionally, a one-line mention of a ping role when a move is above your chosen size. Each
+  new line replaces the last, so the channel holds at most one.
 - A notice if GGG's feed goes quiet, and another when it returns.
 - `/price`, `/movers`, `/arb`, `/status`, `/about`, and `/setup` for admins.
 - Loot filters: `/filter-fub-meme` adds the Goat alert sounds to fubgun's uber-strict filter
@@ -40,8 +41,8 @@ The first start downloads about eight days of history, which takes around two mi
 ## Try it without a Discord token
 
 - `python -m poe2bot.portal` runs the market core and the portal alone.
-- `python -m poe2bot.main --preview` loads the market and prints the hourly post and the
-  pinned summary as they would be sent.
+- `python -m poe2bot.main --preview` loads the market and prints the market
+  message as it would be sent.
 - `python -m poe2bot.market.replay` shows how often each alert grade fired over stored
   history and how many of those moves held. Run it before changing a threshold.
 
@@ -64,7 +65,7 @@ thin markets are on the portal. The design and the calibration numbers are in
 | `poe2bot/market/` | Feed client, pricing, signals, arbitrage, SQLite store, `MarketService` |
 | `poe2bot/web/` | Portal server and its static page |
 | `poe2bot/cards.py` | Every Discord message, as pure functions from a market snapshot |
-| `poe2bot/notifier.py` | Hourly post, pinned summary, feed-late notice |
+| `poe2bot/notifier.py` | The edited market message, pings, feed-late notice |
 | `poe2bot/bot.py` | Slash commands |
 | `poe2bot/lootfilter/` | Filter fetch, sound transplant, price un-hides |
 | `poe2bot/main.py` | Runs the market core, the bot and the portal in one process |
