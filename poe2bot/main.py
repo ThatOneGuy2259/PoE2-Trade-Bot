@@ -23,6 +23,7 @@ from .market.service import MarketService
 from .market.store import MarketStore
 from .notifier import Notifier, active_league
 from .prefs import Prefs, migrate_legacy
+from .render import IconCache, Renderer
 from .sources.poe2scout import Poe2ScoutClient
 from .web.server import PortalConfig, start_portal
 
@@ -45,8 +46,11 @@ async def amain(env: Mapping[str, str]) -> None:
         bot = build_bot(service, prefs, settings,
                         filter_client=PoeFilterClient(session, ua),
                         filter_prices=FilterPrices(Poe2ScoutClient(session, ua)))
+        icons = IconCache(session, ua, os.path.join(
+            os.path.dirname(os.path.abspath(settings.market_db_path)), "icons"))
         notifier = Notifier(bot, service, prefs, portal_url=settings.portal_url,
-                            dead_man_url=settings.dead_man_url, session=session)
+                            dead_man_url=settings.dead_man_url, session=session,
+                            renderer=Renderer(icons))
         bot.notifier = notifier
         service.add_listener(notifier.on_hour)
         if settings.portal_enabled:

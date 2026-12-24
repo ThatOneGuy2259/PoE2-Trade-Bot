@@ -7,6 +7,7 @@ disconnected Discord can never hold up ingestion or the portal. `run` does the t
 """
 from __future__ import annotations
 import asyncio
+import io
 import logging
 import time
 import aiohttp
@@ -34,10 +35,12 @@ def active_league(service: MarketService, prefs: Prefs) -> str | None:
 class Notifier:
     def __init__(self, bot: discord.Client, service: MarketService, prefs: Prefs, *,
                  portal_url: str | None = None, dead_man_url: str | None = None,
-                 session: aiohttp.ClientSession | None = None, clock=time.time):
+                 session: aiohttp.ClientSession | None = None, clock=time.time,
+                 renderer=None):
         self._bot, self._service, self._prefs = bot, service, prefs
         self._portal_url, self._dead_man_url = portal_url, dead_man_url
         self._session, self._clock = session, clock
+        self._renderer = renderer        # draws the messages as pictures; None = text tables
         self._queue: asyncio.Queue[tuple[int, bool]] = asyncio.Queue()
         self._lock = asyncio.Lock()
 
@@ -110,14 +113,29 @@ class Notifier:
                 self._prefs.last_posted_hour = hour
             await self._refresh_summary(channel, snap)
 
+    async def _picture(self, name: str, draw) -> discord.File | None:
+        """The rendered picture for a message, or None to fall back to the text tables."""
+        if self._renderer is None:
+            return None
+        try:
+            png = await draw()
+        except Exception:
+            log.warning("could not draw %s; sending the text version", name, exc_info=True)
+            return None
+        return discord.File(io.BytesIO(png), filename=name) if png else None
+
     async def _post_hour(self, channel, snap: dict, hour: int) -> None:
-        post = hourly_post(snap, hour, portal_url=self._portal_url,
-                           ping_pct=self._prefs.ping_pct)
-        if post is None:
+        if hourly_post(snap, hour) is None:
             return
+        file = await self._picture(f"hour-{hour}.png", lambda: self._renderer.hourly(snap, hour))
+        post = hourly_post(snap, hour, portal_url=self._portal_url,
+                           ping_pct=self._prefs.ping_pct,
+                           picture=file.filename if file else None)
         role = self._prefs.ping_role_id
         loud = bool(role and post.big)
         kwargs: dict = {"embed": post.embed, "silent": not loud}
+        if file is not None:
+            kwargs["file"] = file
         view = link_view("Open portal", portal_link(self._portal_url, snap["league"]))
         if view is not None:
             kwargs["view"] = view
@@ -136,19 +154,27 @@ class Notifier:
                 await self._refresh_summary(channel, snap)
 
     async def _refresh_summary(self, channel, snap: dict) -> None:
+        # A new file name each hour, or Discord clients keep showing the cached picture.
+        file = await self._picture(f"summary-{snap['hour']}.png",
+                                   lambda: self._renderer.summary(snap))
         embed = summary_embed(snap, self._service.status, portal_url=self._portal_url,
-                              stale=bool(self._prefs.feed_stale_since))
+                              stale=bool(self._prefs.feed_stale_since),
+                              picture=file.filename if file else None)
         view = link_view("Open portal", portal_link(self._portal_url, snap["league"]))
         anchor = self._prefs.summary_anchor
         if anchor and anchor[0] == channel.id:
             try:
-                await channel.get_partial_message(anchor[1]).edit(embed=embed, view=view)
+                # `attachments` replaces whatever picture the message carried before.
+                await channel.get_partial_message(anchor[1]).edit(
+                    embed=embed, view=view, attachments=[file] if file else [])
                 return
             except discord.NotFound:
                 pass                               # someone deleted it: post a new one
         elif anchor:
             await self._delete(*anchor)            # the channel changed: take the old one down
         kwargs = {"embed": embed, "silent": True}
+        if file is not None:
+            kwargs["file"] = file
         if view is not None:
             kwargs["view"] = view
         message = await channel.send(**kwargs)

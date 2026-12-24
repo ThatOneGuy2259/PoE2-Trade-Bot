@@ -1,8 +1,9 @@
 FROM python:3.11-slim
 
-# ca-certificates so outbound TLS to Discord, GGG and poe2scout verifies (slim may omit it)
+# ca-certificates so outbound TLS to Discord, GGG and poe2scout verifies (slim may omit it).
+# fonts-dejavu-core is the typeface the Discord pictures are drawn in (render.py).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
