@@ -94,6 +94,11 @@ const LIQ = { high: "Deep market", med: "Medium", low: "Thin" };
 const icon = (src, size = 28) => src
   ? h("img", { src, alt: "", width: size, height: size, loading: "lazy" })
   : h("span", { style: `display:inline-block;width:${size}px` });
+// An item shown by its icon alone: the name is the hover text (and the alt text). Items the
+// catalog has no icon for fall back to their name, so nothing is ever anonymous.
+const itemIcon = (src, name, size) => src
+  ? h("img", { class: "it", src, alt: name, title: name, width: size, height: size, loading: "lazy" })
+  : h("span", { class: "it-text", title: name }, name);
 
 // ---------------------------------------------------------------- status + tiles
 function renderStatus() {
@@ -172,13 +177,13 @@ function renderFeed() {
     }
     const label = x.family === "supply" ? (x.kind === "squeeze" ? "Squeeze" : "Glut") : pct(x.pct);
     out.push(h("li", {
-      class: "row" + (x.hour === state.freshHour ? " fresh" : ""), tabindex: "0", role: "button",
+      class: "row" + (x.hour === state.freshHour ? " fresh" : ""), tabindex: "0", role: "button", title: x.name,
       onclick: () => openDetail(x.item), onkeydown: (e) => e.key === "Enter" && openDetail(x.item),
     },
-      icon(x.icon),
+      itemIcon(x.icon, x.name, 36),
       h("span", { class: "move " + (x.dir === "up" ? "up" : "down") }, (x.dir === "up" ? "▲ " : "▼ ") + label),
-      h("div", { class: "grow" }, h("div", { class: "name" }, x.name), h("div", { class: "meta" }, signalText(x))),
       h("span", { class: "px" }, x.family === "supply" ? price(x.price, x.item) : priceMove(x.ref, x.price, x.item)),
+      h("div", { class: "meta grow" }, signalText(x)),
       h("span", { class: "badge " + x.liq }, LIQ[x.liq])));
   }
   if (!out.length) out.push(h("li", { class: "empty" }, "Nothing in the last 24 hours."));
@@ -204,12 +209,12 @@ function renderArb() {
     r.names.forEach((name, i) => {
       path.append(h("span", { class: "hop" + (i === r.names.length - 1 ? " end" : "") },
         i ? h("span", { class: "arrow" }, "→") : null,
-        h("span", { class: "qty" }, sig(held[i] * scale)), icon(r.icons[i], 20), name));
+        h("span", { class: "qty" }, sig(held[i] * scale)), itemIcon(r.icons[i], name, 28)));
     });
     const legs = r.legs.map((l, i) => `1 ${r.names[i]} → ${sig(l.rate, 4)} ${r.names[i + 1]}`).join(" · ");
-    return h("li", { class: "row arb-row", title: legs },
+    return h("li", { class: "row arb-row" },
       h("span", { class: "move up" }, "▲ " + pct(r.profit_pct / 100)),
-      h("div", { class: "grow" }, path,
+      h("div", { class: "grow" }, h("div", { title: legs }, path),
         h("div", { class: "meta" }, "thinnest leg traded ", amount(r.cap_div, "div"), " last hour")),
       h("span", { class: "badge" + (r.streak >= 3 ? " high" : "") }, r.streak >= 2 ? `${r.streak}h running` : "new"));
   });

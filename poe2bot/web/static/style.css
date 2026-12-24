@@ -94,21 +94,24 @@ select:focus-visible, input:focus-visible, button:focus-visible, tr:focus-visibl
 .seg button.on { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 
 .feed { list-style: none; margin: 0; padding: 0 8px 8px; max-height: 560px; overflow: auto; }
-.feed .row { display: grid; grid-template-columns: 28px 86px minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+.feed .row { display: grid; grid-template-columns: minmax(36px, auto) 86px auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
   padding: 8px; border-radius: 8px; cursor: pointer; }
 .feed .row:hover { background: var(--surface-2); }
 .feed .row.fresh { background: var(--flash); }
-.feed .row > img, td .item img { width: 28px; height: 28px; object-fit: contain; }
+td .item img { width: 28px; height: 28px; object-fit: contain; }
+.feed .row > img.it { width: 36px; height: 36px; object-fit: contain; }
+.it-text { font-weight: 600; font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A price: the number, then the icon of the currency it is in. Sized by the text around it. */
 .amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
 img.coin { width: 1.4em; height: 1.4em; object-fit: contain; vertical-align: -0.35em; margin-left: 0.2em; }
 .amt .was { color: var(--ink-2); font-weight: 400; }
 .amt .to { color: var(--ink-2); font-weight: 400; margin: 0 0.4em; }
-.feed .px { font-size: 15px; font-weight: 600; text-align: right; }
+.feed .px { font-size: 15px; font-weight: 600; min-width: 150px; }
 td.price { font-weight: 600; }
 @media (max-width: 640px) {
-  .feed .row { grid-template-columns: 28px 78px minmax(0, 1fr) auto; }
-  .feed .row .px { grid-column: 3 / -1; grid-row: 2; text-align: left; }
+  .feed .row { grid-template-columns: minmax(36px, auto) 78px minmax(0, 1fr) auto; }
+  .feed .px { min-width: 0; }
+  .feed .row .meta { grid-column: 2 / -1; grid-row: 2; }
 }
 .feed .move { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .feed .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -118,7 +121,7 @@ td.price { font-weight: 600; }
 .feed .hour-sep { padding: 10px 8px 2px; font-size: 12px; color: var(--ink-2); font-weight: 600; }
 .arb-row { grid-template-columns: 76px minmax(0, 1fr) auto !important; cursor: default !important; }
 .path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-weight: 600; }
-.path img { width: 20px; height: 20px; }
+.path img { width: 28px; height: 28px; object-fit: contain; }
 .path .hop { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .path .arrow { color: var(--ink-2); font-weight: 400; }
 .path .hop { font-weight: 400; }
