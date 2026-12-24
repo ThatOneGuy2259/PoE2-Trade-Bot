@@ -2,9 +2,11 @@
 snapshot to Discord embeds. No network and no bot state in here, so the wording and the
 limits are unit-tested without Discord.
 
-House rules, because these are read on phones in a busy channel:
-  * one item per line, the size of the move first; no code-block tables (they wrap)
-  * direction is an arrow and a sign, never colour alone
+House rules, because these are read in a busy channel:
+  * lists are coloured tables in ```ansi blocks, at most TABLE_W characters wide so they do
+    not wrap; green is up, red is down, grey is context
+  * direction is a sign as well as a colour, never colour alone
+  * prices use the game's shorthand: d = Divine, c = Chaos, ex = Exalted
   * at most LINES per list, then "+N more"
   * every number says what it is measured against
   * times are Discord timestamps, so each reader sees their own time zone
@@ -57,17 +59,107 @@ def arrow(x: float | None, flat: float = 0.005) -> str:
 def _unit(div: float, rates: dict, item: str | None = None) -> tuple[str, float]:
     """The core currency a divine-denominated price reads best in, and its multiplier."""
     if div >= 1 or (item and item.endswith(_CORE_TAILS)):
-        return "div", 1.0
+        return "d", 1.0
     if div * rates["chaos_per_div"] >= 1:
-        return "chaos", rates["chaos_per_div"]
+        return "c", rates["chaos_per_div"]
     return "ex", rates["ex_per_div"]
 
 
 def money(div: float | None, rates: dict, item: str | None = None) -> str:
+    """'3.12d', '12.5c', '3ex'."""
     if div is None:
         return "–"
     label, k = _unit(div, rates, item)
-    return f"{num(div * k)} {label}"
+    return f"{num(div * k)}{label}"
+
+
+# ---- coloured tables. Discord renders ANSI colour codes inside ```ansi blocks.
+TABLE_W = 46
+_GREY, _RED, _GREEN, _YELLOW, _BOLD = "30", "31", "32", "33", "1"
+_SHORT = {"CurrencyModValues": "d", "CurrencyRerollRare": "c", "CurrencyAddModToRare": "ex"}
+
+
+def _c(code: str, text: str) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m"
+
+
+def _fit(text: str | None, width: int) -> str:
+    """Pad or cut to exactly `width`. Backticks would end the code block, so they go."""
+    text = (text or "?").replace("`", "'")
+    return text[:width - 1] + "…" if len(text) > width else text.ljust(width)
+
+
+def _tpct(x: float | None) -> str:
+    """A change for a table cell, ASCII sign so columns line up: '+43%', '-4.2%'."""
+    if x is None:
+        return "–"
+    v = x * 100.0
+    return f"{v:+.0f}%" if abs(v) >= 10 else f"{v:+.1f}%"
+
+
+def _dir(x: float | None) -> str:
+    return _GREEN if (x or 0) > 0 else _RED
+
+
+def _block(lines: list[str]) -> str:
+    return "```ansi\n" + "\n".join(lines) + "\n```"
+
+
+def _move_table(rows: list[dict], rates: dict, more: str | None = None) -> str:
+    """Alerts: what moved, by how much, from what price to what price."""
+    out = [_c(_GREY, f"{'ITEM':<19} {'MOVE':>6} {'WAS':>7}   {'NOW':>7}")]
+    for s in rows:
+        label, k = _unit(s["price"], rates, s["item"])
+        was, now = num(s["ref"] * k) + label, num(s["price"] * k) + label
+        flag = _c(_YELLOW, " !") if (s.get("vol_x") or 0) >= 2 else ""
+        out.append(f"{_fit(s.get('name'), 19)} {_c(_dir(s['pct']), _tpct(s['pct']).rjust(6))} "
+                   f"{_c(_GREY, was.rjust(7))} → {_c(_BOLD, now.rjust(7))}{flag}")
+    if more:
+        out.append(_c(_GREY, more))
+    return _block(out)
+
+
+def _rank_table(rows: list[dict], key: str, rates: dict) -> str:
+    """Biggest movers: item, change over the window, current price."""
+    if not rows:
+        return _block([_c(_GREY, "nothing to show")])
+    out = [_c(_GREY, f"{'ITEM':<24} {'MOVE':>7} {'PRICE':>8}")]
+    for r in rows:
+        price = money(r["price"], rates, r["id"])
+        out.append(f"{_fit(r.get('name'), 24)} {_c(_dir(r[key]), _tpct(r[key]).rjust(7))} "
+                   f"{_c(_BOLD, price.rjust(8))}")
+    return _block(out)
+
+
+def _rate_rows(rates: dict) -> str:
+    out = []
+    for label, key in (("ex", "ex_per_div"), ("c", "chaos_per_div")):
+        now, before = rates[key], rates.get(key + "_day_ago")
+        change = (now / before - 1.0) if before else None
+        tail = f"  {_c(_dir(change), _tpct(change).rjust(6))} {_c(_GREY, '24h')}" \
+            if change is not None else ""
+        out.append(f"1d = {_c(_BOLD, (num(now) + label).rjust(6))}{tail}")
+    return _block(out)
+
+
+def _route_rows(route: dict, held: str) -> list[str]:
+    """Two table lines for one route: profit and age, then a stack walked round the loop,
+    sized so the smallest holding is one whole item: '112c → 1 Medved's Felling → 135c'."""
+    names = route.get("names") or route["path"]
+    amounts = [1.0]
+    for leg in route["legs"]:
+        amounts.append(amounts[-1] * leg["rate"])
+    scale = 1.0 / min(amounts)
+    hops = []
+    for item, name, amount in zip(route["path"], names, amounts):
+        short = _SHORT.get(item.rsplit("/", 1)[-1])
+        text = f"{num(amount * scale)}{short}" if short else \
+            f"{num(amount * scale)} {_fit(name, 22).rstrip()}"
+        hops.append(text)
+    hops[-1] = _c(_GREEN, hops[-1])
+    profit = _tpct(route["profit_pct"] / 100)
+    return [f"{_c(_BOLD + ';' + _GREEN, profit.rjust(6))}  {_c(_GREY, held)}",
+            "  " + " → ".join(hops)]
 
 
 def name_of(row: dict) -> str:
@@ -110,27 +202,6 @@ class HourlyPost:
         return " · ".join(parts)
 
 
-def _move_line(s: dict, rates: dict) -> str:
-    label, k = _unit(s["price"], rates, s["item"])
-    line = (f"{arrow(s['pct'])} **{pct(s['pct'])}** {name_of(s)} · "
-            f"{num(s['price'] * k)} {label} (was {num(s['ref'] * k)})")
-    if (s.get("vol_x") or 0) >= 2:
-        line += f" · volume {num(s['vol_x'], 2)}× normal"
-    if s.get("again"):
-        line += " · still moving"
-    return line
-
-
-def _route_walk(route: dict) -> str:
-    """'1 Divine Orb → 289 Exalted Orb → 2.67 Orb of Annulment → 1.16 Divine Orb'."""
-    names = route.get("names") or route["path"]
-    amount, steps = 1.0, [f"1 {discord.utils.escape_markdown(names[0])}"]
-    for leg, to in zip(route["legs"], names[1:]):
-        amount *= leg["rate"]
-        steps.append(f"{num(amount)} {discord.utils.escape_markdown(to)}")
-    return " → ".join(steps)
-
-
 def hourly_post(snap: dict, hour: int, *, portal_url: str | None = None,
                 ping_pct: float = 25.0) -> HourlyPost | None:
     """The one message for a market hour, or None when nothing in it is worth a message.
@@ -147,25 +218,25 @@ def hourly_post(snap: dict, hour: int, *, portal_url: str | None = None,
         return None
 
     parts = [f"<t:{hour}:t> – <t:{hour + HOUR}:t> · deep markets · price vs its 24h average"]
-    for title, group, what in (("Rising", rising, "rising"), ("Falling", falling, "falling")):
+    for title, group, what in (("📈 Rising", rising, "rising"), ("📉 Falling", falling, "falling")):
         if not group:
             continue
-        lines = [_move_line(s, rates) for s in group[:LINES]]
-        if len(group) > LINES:
-            lines.append(_more(len(group) - LINES, what, portal_url))
-        parts.append(f"**{title}**\n" + "\n".join(lines))
+        more = _more(len(group) - LINES, what, portal_url) if len(group) > LINES else None
+        parts.append(f"**{title}**\n" + _move_table(group[:LINES], rates, more))
     if routes:
-        lines = [f"⇄ **{pct(r['profit_pct'] / 100)}** {_route_walk(r)}" for r in routes[:2]]
+        lines = [ln for r in routes[:2] for ln in _route_rows(r, f"held {r['streak']}h")]
         if len(routes) > 2:
-            lines.append(_more(len(routes) - 2, "routes", portal_url))
-        parts.append(f"**Arbitrage · held for {ARB_STEADY_H} hours now**\n" + "\n".join(lines))
+            lines.append(_c(_GREY, _more(len(routes) - 2, "routes", portal_url)))
+        parts.append(f"**💱 Arbitrage · held for {ARB_STEADY_H} hours now**\n" + _block(lines))
 
     counts = [f"▲ {len(rising)} rising" if rising else "", f"▼ {len(falling)} falling"
               if falling else ""]
     title = " · ".join(c for c in counts if c) or "Arbitrage holding steady"
     colour = GREEN if rising and not falling else RED if falling and not rising else NEUTRAL
-    embed = discord.Embed(title=title, description="\n\n".join(parts)[:4096], colour=colour)
-    embed.set_footer(text=f"{snap['league']} · GGG currency exchange, hourly")
+    embed = discord.Embed(title=title, description="\n".join(parts)[:4096], colour=colour)
+    notes = ["! = volume at least 2× normal"] if any(
+        (s.get("vol_x") or 0) >= 2 for s in (rising[:LINES] + falling[:LINES])) else []
+    embed.set_footer(text=" · ".join(notes + [f"{snap['league']} · d Divine, c Chaos, ex Exalted"]))
     top = next((s for s in moves if s.get("icon")), None)
     if top:
         embed.set_thumbnail(url=top["icon"])
@@ -186,11 +257,6 @@ def _ranked(snap: dict, key: str, depth: tuple[str, ...]) -> list[dict]:
             if r["liq"] in depth and r["age"] <= 2 and r.get(key) is not None]
 
 
-def _mover_lines(rows: list[dict], key: str, rates: dict) -> str:
-    return "\n".join(f"{arrow(r[key])} **{pct(r[key])}** {name_of(r)} · "
-                     f"{money(r['price'], rates, r['id'])}" for r in rows) or "–"
-
-
 def steady_routes(snap: dict, limit: int = 3) -> list[dict]:
     routes = [r for r in snap["arb"]["routes"] if r.get("streak", 0) >= ARB_STEADY_H]
     return sorted(routes, key=lambda r: r["pool_div"], reverse=True)[:limit]
@@ -200,32 +266,28 @@ def summary_embed(snap: dict, status: dict, *, portal_url: str | None = None,
                   stale: bool = False) -> discord.Embed:
     """The pinned board: edited every hour, never notifies anyone."""
     rates, hour = snap["rates"], snap["hour"]
-    head = ("1 Divine Orb = "
-            + _rate_line("Exalted", rates["ex_per_div"], rates.get("ex_per_div_day_ago"))
-            + " · "
-            + _rate_line("Chaos", rates["chaos_per_div"], rates.get("chaos_per_div_day_ago")))
     if stale:
         health = (f"⚠️ No new data since <t:{hour + HOUR}:t>: GGG's feed is late. "
                   f"Alerts resume when it returns.")
     else:
         nxt = f" · next update <t:{status['next_at']}:R>" if status.get("next_at") else ""
         health = f"Data through <t:{hour + HOUR}:t>{nxt}"
-    embed = discord.Embed(title=f"PoE2 market · {snap['league']}",
-                          description=f"{head}\n{health}",
-                          colour=AMBER if stale else NEUTRAL,
-                          url=portal_link(portal_url, snap["league"]))
     ranked = sorted(_ranked(snap, "cday", ("high", "med")), key=lambda r: r["cday"])
     gainers = [r for r in reversed(ranked) if r["cday"] > 0.005][:LINES]
     losers = [r for r in ranked if r["cday"] < -0.005][:LINES]
-    embed.add_field(name="Top gainers · 24h", value=_mover_lines(gainers, "cday", rates)[:1024])
-    embed.add_field(name="Top losers · 24h", value=_mover_lines(losers, "cday", rates)[:1024])
+    parts = [health, _rate_rows(rates),
+             "**📈 Top gainers · 24h**", _rank_table(gainers, "cday", rates),
+             "**📉 Top losers · 24h**", _rank_table(losers, "cday", rates)]
     routes = steady_routes(snap)
     if routes:
-        lines = [f"**{pct(r['profit_pct'] / 100)}** for {r['streak']}h · {_route_walk(r)}"
-                 for r in routes]
-        embed.add_field(name=f"Arbitrage routes holding {ARB_STEADY_H}h or longer",
-                        value="\n".join(lines)[:1024], inline=False)
-    embed.set_footer(text="Busy markets only · rates are hourly averages, not live offers")
+        parts += [f"**💱 Arbitrage · holding {ARB_STEADY_H}h or longer**",
+                  _block([ln for r in routes for ln in _route_rows(r, f"held {r['streak']}h")])]
+    embed = discord.Embed(title=f"PoE2 market · {snap['league']}",
+                          description="\n".join(parts)[:4096],
+                          colour=AMBER if stale else NEUTRAL,
+                          url=portal_link(portal_url, snap["league"]))
+    embed.set_footer(text="Busy markets only · hourly averages, not live offers · "
+                          "d Divine, c Chaos, ex Exalted")
     return embed
 
 
@@ -243,7 +305,7 @@ def price_embed(snap: dict, row: dict, signals: list[dict], *,
                         (("c2h", "last 2h vs 24h average"), ("cday", "vs 24h ago"),
                          ("cweek", "vs 7 days ago")) if row.get(k) is not None)
     embed.add_field(name="Change", value=changes or "Not enough history yet")
-    market = [f"{num(row['vol_med'])} div traded per hour (typical)"]
+    market = [f"{num(row['vol_med'])}d traded per hour (typical)"]
     if row.get("volx") is not None:
         market.append(f"Volume {num(row['volx'], 2)}× normal this hour")
     if row.get("askx") is not None:
@@ -287,8 +349,9 @@ def movers_embed(snap: dict, window: str = "24h", depth: str = "busy") -> discor
     embed = discord.Embed(title=f"Biggest movers · {label}", colour=NEUTRAL,
                           description=f"{snap['league']} · {scope} · "
                                       f"data through <t:{snap['hour'] + HOUR}:t>")
-    embed.add_field(name="Rising", value=_mover_lines(gainers, key, snap["rates"])[:1024])
-    embed.add_field(name="Falling", value=_mover_lines(losers, key, snap["rates"])[:1024])
+    embed.description += ("\n**📈 Rising**\n" + _rank_table(gainers, key, snap["rates"])
+                          + "\n**📉 Falling**\n" + _rank_table(losers, key, snap["rates"]))
+    embed.set_footer(text="d Divine, c Chaos, ex Exalted")
     return embed
 
 
@@ -299,18 +362,18 @@ def arb_embed(snap: dict) -> discord.Embed:
         embed.description = ("No three-trade loop cleared the bar this hour "
                              "(at least 10% after rate noise, on markets with real volume).")
         return embed
-    blocks = []
-    for n, r in enumerate(routes, 1):
+    lines = []
+    for r in routes:
         held = f"held {r['streak']}h" if r.get("streak", 1) > 1 else "new this hour"
-        blocks.append(f"**{n}. {pct(r['profit_pct'] / 100)}** · {held} · thinnest leg "
-                      f"{num(r['cap_div'])} div/h\n{_route_walk(r)}")
+        lines += _route_rows(r, f"{held} · thinnest leg {num(r['cap_div'])}d/h")
     hidden = len(snap["arb"]["routes"]) - len(routes)
     if hidden > 0:
-        blocks.append(f"+{hidden} more on the portal")
-    embed.description = (f"{snap['league']} · data through <t:{snap['hour'] + HOUR}:t>\n\n"
-                         + "\n\n".join(blocks))[:4096]
+        lines.append(_c(_GREY, f"+{hidden} more on the portal"))
+    embed.description = (f"{snap['league']} · data through <t:{snap['hour'] + HOUR}:t>\n"
+                         + _block(lines))[:4096]
     embed.set_footer(text="Built from last hour's average rates, not live offers. A route that "
-                          "has held for hours is more believable than a new one.")
+                          "has held for hours is more believable than a new one. "
+                          "d Divine, c Chaos, ex Exalted.")
     return embed
 
 
