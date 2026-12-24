@@ -48,10 +48,29 @@ function unitFor(div, id) {
   if (div * r.chaos_per_div >= 1) return { label: "chaos", k: r.chaos_per_div };
   return { label: "ex", k: r.ex_per_div };
 }
+// The unit of a price is shown as that currency's icon. The alt text carries the unit, so
+// the number still reads "47 div" with images off or in a screen reader.
+const COIN_NAMES = { div: "Divine Orb", ex: "Exalted Orb", chaos: "Chaos Orb" };
+function coin(label) {
+  const c = (state.snap && state.snap.coins || {})[label];
+  return c && c.icon
+    ? h("img", { class: "coin", src: c.icon, alt: label, title: c.name || COIN_NAMES[label], width: 18, height: 18 })
+    : h("span", { class: "coin-text" }, " " + label);
+}
+function amount(value, label, digits) {
+  return h("span", { class: "amt" }, sig(value, digits), coin(label));
+}
 function price(div, id) {
   if (div == null) return "–";
   const u = unitFor(div, id);
-  return `${sig(div * u.k)} ${u.label}`;
+  return amount(div * u.k, u.label);
+}
+// "16 → 47 [coin]": the old price and the new one in the same unit, with one icon.
+function priceMove(was, now, id) {
+  const u = unitFor(now, id);
+  return h("span", { class: "amt", title: `Was ${sig(was * u.k)}, now ${sig(now * u.k)} ${COIN_NAMES[u.label]}` },
+    h("span", { class: "was" }, sig(was * u.k)), h("span", { class: "to" }, "→"),
+    sig(now * u.k), coin(u.label));
 }
 function pct(x) {
   if (x == null || !isFinite(x)) return "–";
@@ -109,9 +128,9 @@ function renderTiles() {
   const deep = signals.filter((x) => x.family === "price" && x.sev === 3);
   const best = arb.routes[0];
   $("#tiles").replaceChildren(
-    tile("1 Divine in Exalted", sig(r.ex_per_div, 4),
+    tile("1 Divine Orb buys", amount(r.ex_per_div, "ex", 4),
       [delta(chg(r.ex_per_div, r.ex_per_div_day_ago)), " vs 24h ago"]),
-    tile("1 Divine in Chaos", sig(r.chaos_per_div, 4),
+    tile("1 Divine Orb buys", amount(r.chaos_per_div, "chaos", 4),
       [delta(chg(r.chaos_per_div, r.chaos_per_div_day_ago)), " vs 24h ago"]),
     tile("Deep-market moves, 24h", String(deep.length),
       `${deep.filter((x) => x.dir === "up").length} up · ${deep.filter((x) => x.dir === "down").length} down`),
@@ -132,14 +151,11 @@ const FEEDS = {
   supply: { f: (x) => x.family === "supply",
     note: "Units on offer far below (squeeze) or above (glut) their daily norm while price has not moved. Experimental: the evidence that this predicts price is weak." },
 };
-function signalText(x) {
+function signalText(x) {                       // the small print; the price itself sits beside it
   if (x.family === "supply") {
-    return x.kind === "squeeze"
-      ? `Only ${times(x.ask_x)} the usual amount on offer · price ${price(x.price, x.item)}`
-      : `${times(x.ask_x)} the usual amount on offer · price ${price(x.price, x.item)}`;
+    return `${x.kind === "squeeze" ? "Only " : ""}${times(x.ask_x)} the usual amount on offer`;
   }
-  const span = x.window === "1h" ? "last hour" : "last 2 hours";
-  return `${price(x.price, x.item)}, was ${price(x.ref, x.item)} · ${span} vs 24h average`
+  return (x.window === "1h" ? "last hour" : "last 2 hours") + " vs 24h average"
     + (x.vol_x != null ? ` · volume ${times(x.vol_x)}` : "") + (x.again ? " · still moving" : "");
 }
 function renderFeed() {
@@ -162,6 +178,7 @@ function renderFeed() {
       icon(x.icon),
       h("span", { class: "move " + (x.dir === "up" ? "up" : "down") }, (x.dir === "up" ? "▲ " : "▼ ") + label),
       h("div", { class: "grow" }, h("div", { class: "name" }, x.name), h("div", { class: "meta" }, signalText(x))),
+      h("span", { class: "px" }, x.family === "supply" ? price(x.price, x.item) : priceMove(x.ref, x.price, x.item)),
       h("span", { class: "badge " + x.liq }, LIQ[x.liq])));
   }
   if (!out.length) out.push(h("li", { class: "empty" }, "Nothing in the last 24 hours."));
@@ -173,20 +190,27 @@ function renderArb() {
   const { routes, noise_pct } = state.snap.arb;
   $("#arb-count").textContent = routes.length ? `${routes.length} this hour` : "";
   $("#arb-note").textContent =
-    "Three trades that ended with more than they started, at last hour's average prices. An estimate, "
+    "Three trades that ended with more than they started, at last hour's average prices. Each row follows "
+    + "a stack through the trades, start to finish. An estimate, "
     + "not an open offer: you still have to get filled, and gold fees are not included. "
     + `Method error this hour ±${noise_pct.toFixed(1)}%. Routes that have run for several hours are the ones worth checking.`;
   const out = routes.map((r) => {
+    // Follow a stack round the loop: "112 Chaos → 1 Medved's Felling → 5.6 Divine → 135 Chaos".
+    // It starts at whatever size makes the smallest holding one whole item.
+    const held = [1];
+    for (const l of r.legs) held.push(held[held.length - 1] * l.rate);
+    const scale = 1 / Math.min(...held);
     const path = h("div", { class: "path" });
     r.names.forEach((name, i) => {
-      if (i) path.append(h("span", { class: "arrow" }, "→"));
-      path.append(h("span", { class: "hop" }, icon(r.icons[i], 20), name));
+      path.append(h("span", { class: "hop" + (i === r.names.length - 1 ? " end" : "") },
+        i ? h("span", { class: "arrow" }, "→") : null,
+        h("span", { class: "qty" }, sig(held[i] * scale)), icon(r.icons[i], 20), name));
     });
     const legs = r.legs.map((l, i) => `1 ${r.names[i]} → ${sig(l.rate, 4)} ${r.names[i + 1]}`).join(" · ");
     return h("li", { class: "row arb-row", title: legs },
       h("span", { class: "move up" }, "▲ " + pct(r.profit_pct / 100)),
       h("div", { class: "grow" }, path,
-        h("div", { class: "meta" }, `thinnest leg traded ${sig(r.cap_div)} div last hour · ${legs}`)),
+        h("div", { class: "meta" }, "thinnest leg traded ", amount(r.cap_div, "div"), " last hour")),
       h("span", { class: "badge" + (r.streak >= 3 ? " high" : "") }, r.streak >= 2 ? `${r.streak}h running` : "new"));
   });
   if (!out.length) out.push(h("li", { class: "empty" }, "No route cleared the profit and volume gates this hour."));
@@ -238,9 +262,9 @@ function renderTable() {
     h("td", { class: "l" }, h("div", { class: "item" }, icon(it.icon),
       h("div", {}, h("div", { class: "nm" }, it.name),
         h("div", { class: "ct" }, `${it.cat} · ${LIQ[it.liq]}`)))),
-    h("td", {}, price(it.price, it.id), it.age ? h("span", { class: "stale", title: "Hours since it last traded" }, `${it.age}h old`) : null),
+    h("td", { class: "price" }, price(it.price, it.id), it.age ? h("span", { class: "stale", title: "Hours since it last traded" }, `${it.age}h old`) : null),
     h("td", {}, delta(it.c2h)), h("td", {}, delta(it.cday)), h("td", {}, delta(it.cweek)),
-    h("td", {}, `${sig(it.vol_med)} div`), h("td", {}, times(it.volx)), h("td", {}, times(it.askx)),
+    h("td", {}, sig(it.vol_med)), h("td", {}, times(it.volx)), h("td", {}, times(it.askx)),
     h("td", { class: "l" }, sparkline(it.spark)))));
 }
 function renderCats() {
@@ -347,8 +371,8 @@ function drawChart() {
     const hit = d.signals.find((g) => g.hour === r.t && g.family === "price");
     tip.replaceChildren(...[
       h("div", { class: "t" }, `${dayClock(r.t)} – ${clock(r.t + 3600)}`),
-      line("var(--series-1)", "Price", r.p == null ? "no trades" : `${sig(r.p * unit.k, 4)} ${unit.label}`),
-      line("var(--series-2)", "Traded", `${sig(r.v)} div`),
+      line("var(--series-1)", "Price", r.p == null ? "no trades" : amount(r.p * unit.k, unit.label, 4)),
+      line("var(--series-2)", "Traded", amount(r.v, "div")),
       line("var(--series-3)", "On offer", sig(r.ask)),
       hit ? h("div", { class: "sig" }, `${hit.dir === "up" ? "▲" : "▼"} Alert: ${pct(hit.pct)} vs 24h average`) : null,
     ].filter(Boolean));
@@ -390,17 +414,20 @@ async function openDetail(id) {
   $("#detail-icon").src = d.icon || "";
   $("#detail-icon").style.visibility = d.icon ? "visible" : "hidden";
   $("#detail-name").textContent = d.name;
-  $("#detail-meta").textContent = `${d.category} · trades mostly against ${d.quote}` + (row ? ` · ${LIQ[row.liq]}` : "");
+  $("#detail-meta").replaceChildren(`${d.category} · trades mostly against`, coin(d.quote), row ? ` · ${LIQ[row.liq]}` : "");
   const stat = (k, v) => h("div", { class: "tile" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
   $("#detail-stats").replaceChildren(...(row ? [
     stat("Price", price(row.price, id)), stat("2h vs 24h avg", delta(row.c2h)), stat("24h", delta(row.cday)),
-    stat("7d", delta(row.cweek)), stat("Traded / hour", `${sig(row.vol_med)} div`),
+    stat("7d", delta(row.cweek)), stat("Traded / hour", amount(row.vol_med, "div")),
     stat("On offer vs norm", times(row.askx)),
   ] : []));
   $("#detail-signals").replaceChildren(...d.signals.map((g) => h("li", {},
     `${g.dir === "up" ? "▲" : "▼"} ${g.family === "supply" ? g.kind : pct(g.pct)} · ${dayClock(g.hour + 3600)}`)));
+  $("#dt-price").replaceChildren("Price", coin(d.unit.label));
+  $("#dt-vol").replaceChildren("Traded", coin("div"));
+  $("#dt-bid").replaceChildren("Bids", coin("div"));
   $("#detail-table tbody").replaceChildren(...[...d.series].reverse().map((r) => h("tr", {},
-    h("td", { class: "l" }, dayClock(r.t)), h("td", {}, r.p == null ? "–" : `${sig(r.p * d.unit.k, 4)} ${d.unit.label}`),
+    h("td", { class: "l" }, dayClock(r.t)), h("td", {}, r.p == null ? "–" : sig(r.p * d.unit.k, 4)),
     h("td", {}, sig(r.v)), h("td", {}, sig(r.ask)), h("td", {}, sig(r.bid)))));
   const dlg = $("#detail");
   if (!dlg.open) dlg.showModal();
@@ -413,6 +440,7 @@ function renderAll() {
   const sel = $("#league");
   sel.replaceChildren(...state.snap.leagues.map((l) => h("option", { value: l.name }, l.name)));
   sel.value = state.snap.league;
+  $("#th-vol").replaceChildren("Traded / h", coin("div"));
   renderCats(); renderTiles(); renderFeed(); renderArb(); renderTable(); renderStatus();
 }
 async function load({ announce = false } = {}) {

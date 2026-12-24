@@ -216,6 +216,9 @@ class MarketService:
             "rates": {"ex_per_div": now_r.ex_per_div, "chaos_per_div": now_r.chaos_per_div,
                       "ex_per_div_day_ago": day_ago.ex_per_div if day_ago else None,
                       "chaos_per_div_day_ago": day_ago.chaos_per_div if day_ago else None},
+            # The three currencies every price is quoted in, so the portal can show a coin
+            # icon beside a number instead of spelling the unit out.
+            "coins": {CORE_SHORT[c]: {"name": cat.name(c), "icon": cat.icon(c)} for c in CORE},
             "items": items,
             "signals": sorted(self._signals[league],
                               key=lambda s: (s["hour"], s["sev"], s["score"]), reverse=True),

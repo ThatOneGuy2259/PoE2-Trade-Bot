@@ -63,6 +63,8 @@ async def test_start_backfills_prices_and_detects(service):
     assert snap["league"] == LEAGUE and len(snap["items"]) == len(ITEMS) + 2   # + ex, chaos
     assert [lg["name"] for lg in service.leagues()] == [LEAGUE]                # private skipped
     assert snap["rates"]["ex_per_div"] == pytest.approx(300)
+    assert set(snap["coins"]) == {"div", "ex", "chaos"}                        # portal coin icons
+    assert snap["coins"]["div"]["name"] == "Divine Orb"
     moved = [s for s in snap["signals"] if s["item"] == ITEMS[0]]
     assert moved and moved[0]["kind"] == "rise" and moved[0]["name"] == "Thing 0"
     assert not [s for s in snap["signals"] if s["item"] == ITEMS[5]]
