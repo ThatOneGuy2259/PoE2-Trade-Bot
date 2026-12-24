@@ -202,37 +202,53 @@ class HourlyPost:
         return " · ".join(parts)
 
 
-def hourly_post(snap: dict, hour: int, *, portal_url: str | None = None,
-                ping_pct: float = 25.0) -> HourlyPost | None:
-    """The one message for a market hour, or None when nothing in it is worth a message.
-    Only deep-market price moves (grade 3) make it into Discord; the portal shows the rest."""
-    rates = snap["rates"]
+def hourly_parts(snap: dict, hour: int) -> tuple[list[dict], list[dict], list[dict]]:
+    """What an hour's post is made of: deep-market rises, falls (each biggest first) and the
+    arbitrage routes that reached ARB_STEADY_H this hour."""
     moves = [s for s in snap["signals"]
              if s["hour"] == hour and s["family"] == "price" and s["sev"] == 3]
     moves.sort(key=lambda s: abs(s["pct"]), reverse=True)
-    rising = [s for s in moves if s["dir"] == "up"]
-    falling = [s for s in moves if s["dir"] == "down"]
     routes = [r for r in snap["arb"]["routes"] if r.get("streak") == ARB_STEADY_H] \
         if snap["hour"] == hour else []
+    return ([s for s in moves if s["dir"] == "up"], [s for s in moves if s["dir"] == "down"],
+            routes)
+
+
+def hourly_post(snap: dict, hour: int, *, portal_url: str | None = None,
+                ping_pct: float = 25.0, picture: str | None = None) -> HourlyPost | None:
+    """The one message for a market hour, or None when nothing in it is worth a message.
+    Only deep-market price moves (grade 3) make it into Discord; the portal shows the rest.
+    `picture` is the file name of an attached rendering that replaces the text tables."""
+    rates = snap["rates"]
+    rising, falling, routes = hourly_parts(snap, hour)
+    moves = sorted(rising + falling, key=lambda s: abs(s["pct"]), reverse=True)
     if not moves and not routes:
         return None
 
-    parts = [f"<t:{hour}:t> – <t:{hour + HOUR}:t> · deep markets · price vs its 24h average"]
-    for title, group, what in (("📈 Rising", rising, "rising"), ("📉 Falling", falling, "falling")):
+    head = f"<t:{hour}:t> – <t:{hour + HOUR}:t> · deep markets · price vs its 24h average"
+    counts = [f"▲ {len(rising)} rising" if rising else "", f"▼ {len(falling)} falling"
+              if falling else ""]
+    title = " · ".join(c for c in counts if c) or "Arbitrage holding steady"
+    colour = GREEN if rising and not falling else RED if falling and not rising else NEUTRAL
+    big = [s for s in moves if abs(s["pct"]) * 100.0 >= ping_pct]
+    if picture:
+        embed = discord.Embed(title=title, description=head, colour=colour)
+        embed.set_image(url=f"attachment://{picture}")
+        embed.set_footer(text=f"{snap['league']} · GGG currency exchange, hourly")
+        return HourlyPost(embed=embed, big=big)
+
+    parts = [head]
+    for label, group, what in (("📈 Rising", rising, "rising"), ("📉 Falling", falling, "falling")):
         if not group:
             continue
         more = _more(len(group) - LINES, what, portal_url) if len(group) > LINES else None
-        parts.append(f"**{title}**\n" + _move_table(group[:LINES], rates, more))
+        parts.append(f"**{label}**\n" + _move_table(group[:LINES], rates, more))
     if routes:
         lines = [ln for r in routes[:2] for ln in _route_rows(r, f"held {r['streak']}h")]
         if len(routes) > 2:
             lines.append(_c(_GREY, _more(len(routes) - 2, "routes", portal_url)))
         parts.append(f"**💱 Arbitrage · held for {ARB_STEADY_H} hours now**\n" + _block(lines))
 
-    counts = [f"▲ {len(rising)} rising" if rising else "", f"▼ {len(falling)} falling"
-              if falling else ""]
-    title = " · ".join(c for c in counts if c) or "Arbitrage holding steady"
-    colour = GREEN if rising and not falling else RED if falling and not rising else NEUTRAL
     embed = discord.Embed(title=title, description="\n".join(parts)[:4096], colour=colour)
     notes = ["! = volume at least 2× normal"] if any(
         (s.get("vol_x") or 0) >= 2 for s in (rising[:LINES] + falling[:LINES])) else []
@@ -240,7 +256,6 @@ def hourly_post(snap: dict, hour: int, *, portal_url: str | None = None,
     top = next((s for s in moves if s.get("icon")), None)
     if top:
         embed.set_thumbnail(url=top["icon"])
-    big = [s for s in moves if abs(s["pct"]) * 100.0 >= ping_pct]
     return HourlyPost(embed=embed, big=big)
 
 
@@ -263,8 +278,9 @@ def steady_routes(snap: dict, limit: int = 3) -> list[dict]:
 
 
 def summary_embed(snap: dict, status: dict, *, portal_url: str | None = None,
-                  stale: bool = False) -> discord.Embed:
-    """The pinned board: edited every hour, never notifies anyone."""
+                  stale: bool = False, picture: str | None = None) -> discord.Embed:
+    """The pinned board: edited every hour, never notifies anyone. `picture` is the file
+    name of an attached rendering that replaces the text tables."""
     rates, hour = snap["rates"], snap["hour"]
     if stale:
         health = (f"⚠️ No new data since <t:{hour + HOUR}:t>: GGG's feed is late. "
@@ -272,6 +288,13 @@ def summary_embed(snap: dict, status: dict, *, portal_url: str | None = None,
     else:
         nxt = f" · next update <t:{status['next_at']}:R>" if status.get("next_at") else ""
         health = f"Data through <t:{hour + HOUR}:t>{nxt}"
+    if picture:
+        embed = discord.Embed(title=f"PoE2 market · {snap['league']}", description=health,
+                              colour=AMBER if stale else NEUTRAL,
+                              url=portal_link(portal_url, snap["league"]))
+        embed.set_image(url=f"attachment://{picture}")
+        embed.set_footer(text="Busy markets only · hourly averages, not live offers")
+        return embed
     ranked = sorted(_ranked(snap, "cday", ("high", "med")), key=lambda r: r["cday"])
     gainers = [r for r in reversed(ranked) if r["cday"] > 0.005][:LINES]
     losers = [r for r in ranked if r["cday"] < -0.005][:LINES]
